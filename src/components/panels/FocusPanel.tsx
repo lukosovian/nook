@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { motion } from "motion/react";
-import { Flag, Pause, Play, RotateCcw, SkipForward, Square } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
+import { Coffee, Flag, Pause, Play, RotateCcw, SkipForward, Square } from "lucide-react";
 import { swElapsed, swLap, swReset, swText, swToggle } from "../../lib/stopwatch";
 import { mmss, nextPhase, pauseFocus, PHASE_LABEL, remaining, resumeFocus, startFocus, stopFocus } from "../../lib/focus";
 import { spring } from "../../lib/motion";
@@ -41,14 +41,21 @@ function ModeSwitch({ mode, setMode }: { mode: "focus" | "stopwatch"; setMode: (
 function StopwatchView({ mode, setMode }: { mode: "focus" | "stopwatch"; setMode: (m: "focus" | "stopwatch") => void }) {
   const sw = useNook((s) => s.stopwatch);
   const [now, setNow] = useState(Date.now());
+  // Yalnızca kronometre işlerken saniyenin onda biriyle çizilir (durmuşken boşuna yenilenmesin)
+  const ticking = !!sw && sw.startedAt !== null;
   useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
     const t = window.setInterval(() => setNow(Date.now()), 100);
     return () => window.clearInterval(t);
-  }, []);
+  }, [ticking]);
   const color = ACCENT.purple;
   const ms = swElapsed(sw, now);
   const running = !!sw && sw.startedAt !== null;
   const laps = sw?.laps ?? [];
+  const splits = laps.map((t, i) => t - (laps[i + 1] ?? 0));
+  const fastest = Math.min(...splits);
+  const slowest = Math.max(...splits);
   return (
     <div className="flex h-full flex-col gap-2">
       <ModeSwitch mode={mode} setMode={setMode} />
@@ -59,17 +66,42 @@ function StopwatchView({ mode, setMode }: { mode: "focus" | "stopwatch"; setMode
           {/* Dakika çubuğu: her dakika bir kez dolar */}
           <Progress p={(ms % 60_000) / 60_000} color={color} />
         </div>
-        <div className="flex w-[150px] shrink-0 flex-col gap-0.5 overflow-y-auto pr-0.5">
+        <div className="flex w-[150px] shrink-0 flex-col">
+          {laps.length > 0 && (
+            <div className="mb-0.5 flex items-center justify-between px-1">
+              <SectionLabel>{tt("Turlar")}</SectionLabel>
+              <span className="rounded-full bg-well px-1.5 text-[9.5px] font-semibold tabular-nums text-label-2">{laps.length}</span>
+            </div>
+          )}
+          <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pr-0.5">
           {!laps.length && <p className="px-1 pt-1 text-[10.5px] leading-snug text-label-3">{tt("Çalışırken bayrağa basınca tur alınır")}</p>}
+          <AnimatePresence initial={false}>
           {laps.map((t, i) => {
             const split = t - (laps[i + 1] ?? 0);
+            // Üç turdan sonra en hızlısı yeşil, en yavaşı kırmızı çip
+            const tag = laps.length >= 3 && split === fastest ? "fast" : laps.length >= 3 && split === slowest ? "slow" : null;
+            const tagColor = tag === "fast" ? ACCENT.green : ACCENT.red;
             return (
-              <div key={laps.length - i} className="flex items-center justify-between rounded-badge px-2 py-[3px] text-[10.5px] tabular-nums odd:bg-well">
+              <motion.div
+                key={laps.length - i}
+                layout="position"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.22 }}
+                className="flex items-center gap-1 rounded-badge px-2 py-[3px] text-[10.5px] tabular-nums odd:bg-well"
+              >
                 <span className="text-label-3">{tt("Tur {0}", laps.length - i)}</span>
-                <span className="text-label-2">+{swText(split)}</span>
-              </div>
+                {tag && (
+                  <span className="rounded-full px-1.5 text-[8.5px] font-semibold leading-[14px]" style={{ background: tintBg(tagColor, 16), color: tintText(tagColor) }}>
+                    {tag === "fast" ? tt("en hızlı") : tt("en yavaş")}
+                  </span>
+                )}
+                <span className="ml-auto text-label-2">+{swText(split)}</span>
+              </motion.div>
             );
           })}
+          </AnimatePresence>
+          </div>
         </div>
       </div>
       <div className="flex gap-1.5">
@@ -91,10 +123,13 @@ function PomodoroView({ mode, setMode }: { mode: "focus" | "stopwatch"; setMode:
   const update = useNook((st) => st.updateSettings);
   const today = useNook((st) => st.days[dayKey()]);
   const [now, setNow] = useState(Date.now());
+  const counting = !!focus && focus.endsAt !== null;
   useEffect(() => {
+    if (!counting) return;
+    setNow(Date.now());
     const t = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(t);
-  }, []);
+  }, [counting]);
 
   const work = !focus || focus.phase === "work";
   const color = work ? ACCENT.red : ACCENT.teal;
@@ -102,6 +137,8 @@ function PomodoroView({ mode, setMode }: { mode: "focus" | "stopwatch"; setMode:
   const p = focus ? 1 - left / focus.total : 0;
   const paused = !!focus && focus.endsAt === null;
   const round = focus?.round ?? 0;
+  // Bu dörtlükte biten tur sayısı (uzun molada dördü de dolu)
+  const done = round > 0 && round % 4 === 0 && !work ? 4 : round % 4;
   const label = focus ? (paused ? tt("Duraklatıldı") : PHASE_LABEL[focus.phase]) : tt("{0} dk odak", s.focusWork);
 
   return (
@@ -118,11 +155,29 @@ function PomodoroView({ mode, setMode }: { mode: "focus" | "stopwatch"; setMode:
             <p className="font-round text-[46px] font-extrabold leading-none tabular-nums tracking-tight text-label">{mmss(left)}</p>
           </div>
           <div className="mb-1 text-right">
-            {/* Tur noktaları: 4'te bir uzun mola */}
-            <div className="flex justify-end gap-1.5" title={tt("{0} tur tamamlandı", round)}>
-              {[0, 1, 2, 3].map((i) => (
-                <span key={i} className="h-2 w-2 rounded-full" style={{ background: i < round % 4 || (round > 0 && round % 4 === 0 && !work) ? ACCENT.red : "rgb(255 255 255 / 0.12)" }} />
-              ))}
+            {/* Tur hapları: üç odak turu, 4.'sü uzun mola fincanı; şu anki nabız gibi atar */}
+            <div className="flex items-center justify-end gap-1" title={tt("{0} tur tamamlandı", round)}>
+              {[0, 1, 2, 3].map((i) => {
+                const filled = i < done;
+                const current = !!focus && work && i === round % 4;
+                const pulse = current ? { animate: { opacity: [1, 0.45, 1] }, transition: { duration: 1.6, repeat: Infinity, ease: "easeInOut" as const } } : {};
+                return i === 3 ? (
+                  <motion.span key={i} className="flex" style={{ color: filled || current ? ACCENT.red : "rgb(255 255 255 / 0.22)" }} {...pulse}>
+                    <Coffee size={12} strokeWidth={2.6} />
+                  </motion.span>
+                ) : (
+                  <motion.span
+                    key={i}
+                    className="h-2.5 w-4 rounded-full"
+                    style={{
+                      background: filled ? ACCENT.red : current ? tintBg(ACCENT.red, 55) : "rgb(255 255 255 / 0.12)",
+                      boxShadow: current ? `0 0 0 3px ${tintBg(ACCENT.red, 20)}` : undefined,
+                    }}
+                    {...pulse}
+                  />
+                );
+              })}
+              <span className="ml-1 text-[10.5px] tabular-nums text-label-3">{done}/4</span>
             </div>
             <p className="mt-1 text-[10.5px] text-label-3">{tt("Bugün {0} tur · {1} dk odak", today?.pomodoros ?? 0, today?.focus ?? 0)}</p>
           </div>

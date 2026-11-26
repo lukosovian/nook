@@ -77,7 +77,12 @@ pub fn spawn(app: AppHandle) {
         std::thread::park_timeout(wait);
         let Some(t) = get() else { continue };
         let left = t.at - now_ms();
-        if left <= 0 {
+        if left < -120_000 {
+            // Vakit bilgisayar uykudayken geçti: uyanır uyanmaz kapatma, zamanlayıcıyı bırak
+            *TIMER.lock().unwrap() = None;
+            emit("nook://power-timer", &None);
+            crate::log::write("info", &format!("zamanlı kapatma vakti uykudayken geçti, yapılmadı: {}", t.action));
+        } else if left <= 0 {
             *TIMER.lock().unwrap() = None;
             emit("nook://power-timer", &None);
             crate::log::write("info", &format!("zamanlı kapatma vakti: {}", t.action));

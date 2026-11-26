@@ -99,7 +99,7 @@ static WATCHING: AtomicBool = AtomicBool::new(false);
 const WATCH_REPEAT: Duration = Duration::from_secs(5 * 60);
 
 fn want_capture(shared: &Shared) -> bool {
-    MANUAL.load(Ordering::Relaxed) || WATCHING.load(Ordering::Relaxed) || shared.settings().hum_auto
+    MANUAL.load(Ordering::Relaxed) || WATCHING.load(Ordering::Relaxed) || shared.setting(|s| s.hum_auto)
 }
 
 /// İzlerken Hum: Argus'taki bir şey çalmaya başlayınca açılır, bitince kapanır.
@@ -286,7 +286,7 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
             loop {
                 thread::sleep(Duration::from_secs(2));
                 let watching = WATCHING.load(Ordering::Relaxed);
-                if !(shared.settings().hum_auto || watching) || MANUAL.load(Ordering::Relaxed) {
+                if !(shared.setting(|s| s.hum_auto) || watching) || MANUAL.load(Ordering::Relaxed) {
                     continue;
                 }
                 ensure_capture(&app, &shared);
@@ -745,8 +745,10 @@ mod imp {
                     Ok(true) => continue, // çıkış değişti
                     Ok(false) => return Ok(()),
                     Err(e) => {
-                        crate::log::write("warn", &format!("hum: {e}"));
-                        super::NO_DEVICE.store(true, std::sync::atomic::Ordering::SeqCst);
+                        // Aynı hata iki saniyede bir yazılmasın: durum değişene kadar bir kez
+                        if !super::NO_DEVICE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                            crate::log::write("warn", &format!("hum: {e}"));
+                        }
                         std::thread::sleep(Duration::from_secs(2));
                     }
                 }

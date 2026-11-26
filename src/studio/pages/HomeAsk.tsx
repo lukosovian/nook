@@ -1,17 +1,21 @@
 /**
  * Studio ana sayfasında arama ve sohbet, adaya geçmeden: üstte yazınca sonuçları altında açılan arama
- * çubuğu (adadaki Hızlı arama ile aynı motor), aşağıda sohbet kartı (adadaki sohbetin aynısı, geniş).
+ * çubuğu (adadaki Hızlı arama ile aynı motor; Ctrl+K, boşken son aramalar), aşağıda sohbet kartı (adadaki
+ * sohbetin aynısı, geniş; başlıkta modelin adı ve bağlantı durumu).
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { AppWindow, ArrowRightLeft, Calculator, Check, Clapperboard, CornerDownLeft, Globe, Languages, MessageCircle, Search, Smile, StickyNote, Timer, Trash2, TrendingUp, type LucideIcon } from "lucide-react";
+import { AppWindow, ArrowRightLeft, Calculator, Check, Clapperboard, CornerDownLeft, Globe, History, Languages, MessageCircle, Search, Smile, StickyNote, Timer, Trash2, TrendingUp, Zap, type LucideIcon } from "lucide-react";
 import { copyText, listApps, openPath, type AppEntry } from "../../lib/bridge";
 import { sendChat } from "../../lib/chat";
 import { useArgus } from "../../lib/argus";
-import { search, searchOnline, startTimer, type ResultKind, type SearchResult } from "../../lib/search";
+import { runAction, search, searchOnline, startTimer, type ResultKind, type SearchResult } from "../../lib/search";
 import { studioGo } from "../../lib/studio";
 import { ek, normalizeColor, normalizeLook, useNookName } from "../../lib/look";
 import { useNook } from "../../store/nook";
+import { useAi } from "../../hooks/useGemini";
+import { CLAUDE_MODELS } from "../../lib/anthropic";
+import { useFocusRequest } from "../keys";
 import { ChatPanel } from "../../components/panels/ChatPanel";
 import { NookFigure } from "../../components/mascot/Figure";
 import { ACCENT, MiniNook, tintBg, tintText } from "../../components/ui/primitives";
@@ -29,12 +33,31 @@ const KIND: Record<ResultKind, { icon: LucideIcon; color: string }> = {
   ask: { icon: MessageCircle, color: ACCENT.purple },
   argus: { icon: Clapperboard, color: ACCENT.orange },
   timer: { icon: Timer, color: ACCENT.yellow },
+  action: { icon: Zap, color: ACCENT.green },
 };
 
-const HINTS = ["Spotify", "12*3+4", "100 usd tl", "10 km mi", "en: günaydın", "emoji kalp", "not: süt al"];
+const HINTS = ["Spotify", "12*3+4", tt("100 usd tl"), "10 km mi", tt("en: günaydın"), tt("emoji kalp"), tt("not: süt al")];
 const COPY_KINDS: ResultKind[] = ["calc", "convert", "currency", "translate", "emoji"];
 
 let appsCache: Promise<AppEntry[]> | undefined;
+
+/** Son aramalar (en yenisi başta, en çok 5); yalnızca bu bilgisayarda */
+const RECENT_KEY = "nook.studio.recentSearches";
+function loadRecent(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string").slice(0, 5) : [];
+  } catch {
+    return [];
+  }
+}
+function saveRecent(list: string[]) {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+  } catch {
+    // Saklanamazsa yalnızca bu oturumda kalır
+  }
+}
 
 /** Sohbet kartının yeri: aramadaki "Nook'a sor" oraya kaydırır */
 const CHAT_ID = "studio-chat";
@@ -49,6 +72,15 @@ export function HomeSearch() {
   const box = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const searchKey = useNook((s) => s.settings.shortcut);
+  useFocusRequest("home", input);
+  const [recent, setRecent] = useState(loadRecent);
+  const remember = (q: string) => {
+    const t = q.trim();
+    if (!t) return;
+    const next = [t, ...recent.filter((x) => x !== t)].slice(0, 5);
+    setRecent(next);
+    saveRecent(next);
+  };
 
   useEffect(() => void (appsCache ??= listApps()).then(setApps), []);
   // Dışarı tıklayınca sonuçlar kapansın
@@ -79,6 +111,7 @@ export function HomeSearch() {
   };
 
   const run = async (r: SearchResult) => {
+    remember(query);
     if (COPY_KINDS.includes(r.kind)) {
       await copyText(r.payload);
       return flash(r, tt("Kopyalandı"));
@@ -95,6 +128,9 @@ export function HomeSearch() {
     } else if (r.kind === "timer") {
       startTimer(r.payload);
       return flash(r, tt("Kuruldu"));
+    } else if (r.kind === "action") {
+      await runAction(r.payload);
+      return flash(r, tt("Yapıldı"));
     } else {
       await openPath(r.payload).catch(() => {});
     }
@@ -137,7 +173,7 @@ export function HomeSearch() {
           onFocus={() => setOpen(true)}
           onKeyDown={onKeyDown}
           spellCheck={false}
-          placeholder={tt("Ara, hesapla, çevir…")}
+          placeholder={`${tt("Ara, hesapla, çevir…")}   Ctrl+K`}
           className="w-0 min-w-0 flex-1 bg-transparent text-[14px] text-label outline-none placeholder:text-label-3 xl:text-[14.5px]"
         />
         {searchKey && (
@@ -158,6 +194,17 @@ export function HomeSearch() {
           >
             {!query ? (
               <div className="p-2">
+                {recent.length > 0 && (
+                  <div className="mb-2.5">
+                    <p className="mb-1 px-1 text-[11px] font-semibold text-label-3">{tt("Son aramalar")}</p>
+                    {recent.map((h) => (
+                      <button key={h} onClick={() => setQuery(h)} className="flex h-8 w-full items-center gap-2 rounded-[10px] px-2 text-left text-[12.5px] text-label-2 transition-colors hover:bg-white/[0.06] hover:text-label">
+                        <History size={13} strokeWidth={2.3} className="shrink-0 text-label-3" />
+                        <span className="min-w-0 truncate">{h}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <p className="mb-2 px-1 text-[11px] font-semibold text-label-3">{tt("Şunları dene")}</p>
                 <div className="flex flex-wrap gap-1.5">
                   {HINTS.map((h) => (
@@ -203,7 +250,7 @@ export function HomeChat({ delay = 0 }: { delay?: number }) {
   const name = useNookName();
   const look = normalizeLook(useNook((s) => s.settings.look));
   const color = normalizeColor(useNook((s) => s.settings.faceColor));
-  const model = useNook((s) => (s.settings.aiProvider === "claude" ? s.settings.claudeModel : s.settings.aiModel));
+  const ai = useAi();
   const count = useNook((s) => s.chat.length);
   const busy = useNook((s) => s.chatBusy);
   return (
@@ -220,8 +267,9 @@ export function HomeChat({ delay = 0 }: { delay?: number }) {
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-[15px] font-bold tracking-tight text-label">{tt("{0} sohbet", ek(name, "la"))}</h2>
-          <p className="truncate text-[11.5px] text-label-3">{model ? model.replace(/^models\//, "") : tt("Gemini")}</p>
+          <p className="truncate text-[11.5px] text-label-3">{modelName(ai.provider, ai.model)}</p>
         </div>
+        <AiChip provider={ai.provider} status={ai.status} error={ai.error} />
         {count > 0 && !busy && (
           <button
             onClick={() => useNook.getState().clearChat()}
@@ -232,10 +280,40 @@ export function HomeChat({ delay = 0 }: { delay?: number }) {
           </button>
         )}
       </div>
-      {/* Adadaki sohbet bileşeni; yazılar biraz büyütülür */}
-      <div className="h-[300px] min-h-0" style={{ zoom: 1.12 }}>
-        <ChatPanel autoFocus={false} />
+      {/* Adadaki sohbet bileşeni; satırı doldurur (en az 300 px), yazılar biraz büyütülür */}
+      <div className="relative min-h-[300px] flex-1">
+        <div className="absolute inset-0" style={{ zoom: 1.12 }}>
+          <ChatPanel autoFocus={false} />
+        </div>
       </div>
     </motion.section>
+  );
+}
+
+/** Okunur model adı: Claude listesinden ya da Gemini kimliğinden ("gemini-2.5-pro" → "Gemini 2.5 Pro") */
+function modelName(provider: "gemini" | "claude", id: string): string {
+  if (provider === "claude") return CLAUDE_MODELS().find((m) => m.id === id)?.label ?? id;
+  const raw = id.replace(/^models\//, "");
+  if (!raw) return "Gemini";
+  return raw
+    .split("-")
+    .map((w) => (/^\d/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(" ");
+}
+
+/** Sağlayıcı çipi: bağlantı noktası yeşil hazır, sarı deneniyor, kırmızı hata (nedeni üstüne gelince) */
+function AiChip({ provider, status, error }: { provider: "gemini" | "claude"; status: "nokey" | "checking" | "ok" | "error"; error?: string }) {
+  const dot = status === "ok" ? ACCENT.green : status === "checking" ? ACCENT.yellow : status === "error" ? ACCENT.red : ACCENT.gray;
+  const title = status === "ok" ? tt("Bağlı") : status === "checking" ? tt("Bağlantı deneniyor…") : status === "error" ? (error ?? tt("Bağlanamadı")) : tt("API anahtarı yok; Ayarlar › Sohbet ve asistan");
+  return (
+    <span title={title} className="flex shrink-0 items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] px-2.5 py-[3px] text-[11px] font-semibold text-label-2">
+      <motion.span
+        className="h-[7px] w-[7px] rounded-full"
+        style={{ background: dot, boxShadow: `0 0 6px ${dot}` }}
+        animate={status === "checking" ? { opacity: [1, 0.35, 1] } : { opacity: 1 }}
+        transition={status === "checking" ? { duration: 1.1, repeat: Infinity } : undefined}
+      />
+      {provider === "claude" ? "Claude" : "Gemini"}
+    </span>
   );
 }

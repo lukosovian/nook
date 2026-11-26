@@ -23,7 +23,8 @@ import {
   type WaMessage,
   type WaState,
 } from "./bridge";
-import { locale } from "./i18n";
+import { locale, tt } from "./i18n";
+import { useNook } from "../store/nook";
 
 export const WA_COLOR = "#25D366";
 
@@ -302,8 +303,16 @@ export function useWhatsAppFeed() {
   useEffect(() => {
     void waState().then((st) => useWhatsApp.getState().setWeb(st)).catch(() => {});
     if (!isPrimary) return;
-    return subscribe<WaState>(EVENTS.whatsapp, (st) => {
-      useWhatsApp.getState().setWeb(st);
-    });
+    const offs = [
+      subscribe<WaState>(EVENTS.whatsapp, (st) => {
+        useWhatsApp.getState().setWeb(st);
+      }),
+      // Telefona giden cevap orada gönderilemediyse (bildirim kalkmış, uygulama kapanmış) haber ver
+      subscribe<{ replyKey: string; ok: boolean; error?: string | null }>(EVENTS.phoneReplyResult, (r) => {
+        if (r.ok) return;
+        useNook.getState().pushToast({ kind: "phone", title: tt("Cevap gönderilemedi"), detail: r.error || tt("Telefondaki bildirim artık yanıt kabul etmiyor"), force: true });
+      }),
+    ];
+    return () => offs.forEach((off) => off());
   }, []);
 }

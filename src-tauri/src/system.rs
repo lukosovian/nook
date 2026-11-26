@@ -1,5 +1,6 @@
 //! Sistem izleyici (saniyede bir):
-//!  - İstatistikler: CPU, RAM, ağ hızı, disk, pil → "nook://stats"
+//!  - İstatistikler: CPU, RAM, ağ hızı, disk, pil → "nook://stats" (biri bakarken saniyede bir,
+//!    yoksa on saniyede bir; GPU yalnızca bakılırken ölçülür)
 //!  - Olaylar: şarj takıldı/çıktı, pil azaldı, USB takıldı/çıktı → "nook://event"
 //!  - Yeni ekran görüntüleri (Resimler\Ekran görüntüleri) → "nook://screenshot"
 
@@ -18,6 +19,39 @@ const POLL: Duration = Duration::from_secs(1);
 
 /// Son ölçülen istatistikler (telefon "PC durumu" isteyince)
 pub static LATEST: std::sync::Mutex<Option<Stats>> = std::sync::Mutex::new(None);
+
+/// Kimse bakmıyorken istatistikler bu aralıkla ölçülür (pil, uyarılar, telefon için yeterince taze)
+const IDLE_EVERY: u64 = 10;
+/// Telefon durumu istedikten sonra bu kadar saniye tam hızda ölçülür
+const PHONE_FOR: i64 = 30;
+/// İstatistikleri gösteren pencereler (Sistem paneli, modül ızgarası)
+static WATCHERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// Telefonun son durum isteği (unix sn)
+static PHONE_AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Telefon "PC durumu" istedi: bir süre tam hızda ölç (LATEST taze kalsın)
+pub fn touch() {
+    PHONE_AT.store(unix_now(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Bir pencere istatistikleri göstermeye başladı / bıraktı
+#[tauri::command]
+pub fn stats_watch(window: tauri::WebviewWindow, on: bool) {
+    let label = window.label().to_string();
+    let mut w = WATCHERS.lock().unwrap();
+    w.retain(|l| *l != label);
+    if on {
+        w.push(label);
+    }
+}
+
+fn watched() -> bool {
+    !WATCHERS.lock().unwrap().is_empty() || unix_now() - PHONE_AT.load(std::sync::atomic::Ordering::Relaxed) < PHONE_FOR
+}
 
 pub fn screen_locked() -> bool {
     imp::screen_locked()
@@ -73,31 +107,34 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
             let mut net = imp::NetMeter::default();
             let mut battery_prev = imp::battery();
             let mut drives_prev = imp::removable_drives();
-            let shots_dir = screenshots_dir(&app);
+            let mut shots_dir = screenshots_dir(&app);
             let mut shots_seen = shots_dir.as_ref().map(|d| list_images(d)).unwrap_or_default();
             let mut shots_mtime: Option<std::time::SystemTime> = None;
 
             loop {
                 thread::sleep(POLL);
 
-                // --- İstatistikler
+                // --- İstatistikler: biri bakarken saniyede bir, yoksa IDLE_EVERY saniyede bir
                 tick += 1;
-                // GPU sayaçları pahalı: iki saniyede bir
-                if tick % 2 == 0 {
-                    gpu_now = gpu.as_mut().and_then(|g| g.sample());
-                }
-                let (mem_used, mem_total) = imp::memory();
-                let (net_down, net_up) = net.sample();
-                let (disk_used, disk_total) = imp::disk();
+                let watching = watched();
                 let battery = imp::battery();
-                let cpu_now = cpu.sample();
-                shared.cpu.store(cpu_now.to_bits(), std::sync::atomic::Ordering::Relaxed);
-                if mem_total > 0 {
-                    shared.mem.store((mem_used * 100 / mem_total) as u32, std::sync::atomic::Ordering::Relaxed);
+                if watching || tick % IDLE_EVERY == 0 {
+                    // GPU sayaçları pahalı: yalnızca bakılırken, iki saniyede bir
+                    if watching && tick % 2 == 0 {
+                        gpu_now = gpu.as_mut().and_then(|g| g.sample());
+                    }
+                    let (mem_used, mem_total) = imp::memory();
+                    let (net_down, net_up) = net.sample();
+                    let (disk_used, disk_total) = imp::disk();
+                    let cpu_now = cpu.sample();
+                    shared.cpu.store(cpu_now.to_bits(), std::sync::atomic::Ordering::Relaxed);
+                    if mem_total > 0 {
+                        shared.mem.store((mem_used * 100 / mem_total) as u32, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    let stats = Stats { cpu: cpu_now, mem_used, mem_total, net_down, net_up, disk_used, disk_total, battery, saver: imp::power_saver(), gpu: gpu_now };
+                    *LATEST.lock().unwrap() = Some(stats.clone());
+                    let _ = app.emit("nook://stats", stats);
                 }
-                let stats = Stats { cpu: cpu_now, mem_used, mem_total, net_down, net_up, disk_used, disk_total, battery, saver: imp::power_saver(), gpu: gpu_now };
-                *LATEST.lock().unwrap() = Some(stats.clone());
-                let _ = app.emit("nook://stats", stats);
 
                 // --- Ekran kilitlendi / açıldı (pano temizliği)
                 let locked = imp::screen_locked();
@@ -134,13 +171,17 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
                 drives_prev = drives;
 
                 // --- Ekran görüntüleri
+                // Klasör ilk Win+PrtSc'de oluşur: açılışta yoksa arada bir yeniden bak
+                if shots_dir.is_none() && tick % 15 == 0 {
+                    shots_dir = screenshots_dir(&app);
+                }
                 // Klasör değişmediyse (dosya eklenince klasörün tarihi değişir) baştan listeleme
                 let shots_stamp = shots_dir.as_ref().and_then(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok());
                 let shots_changed = shots_stamp != shots_mtime || tick % 15 == 0;
                 shots_mtime = shots_stamp;
                 if let Some(dir) = shots_dir.as_ref().filter(|_| shots_changed) {
                     let now = list_images(dir);
-                    if shared.settings().auto_screenshots {
+                    if shared.setting(|s| s.auto_screenshots) {
                         for path in now.difference(&shots_seen) {
                             if is_fresh(path) {
                                 let _ = app.emit("nook://screenshot", path.to_string_lossy().to_string());

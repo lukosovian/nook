@@ -1,6 +1,6 @@
 [package]
 name = "nook"
-version = "0.3.14"
+version = "0.3.15"
 description = "Nook — yaşayan bir Dynamic Island"
 edition = "2021"
 
@@ -13,6 +13,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+# Ekran listesini ana iş parçacığına sormadan kurmak için (window::monitors) — Tauri ile aynı sürüm
+tauri-runtime = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-drag = "2"
 serde = { version = "1", features = ["derive"] }
@@ -88,6 +90,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_Devices_DeviceAndDriverInstallation",
   # Mikrofon/kamera göstergesi: kayıt defteri değişikliğini izleme
   "Win32_System_Registry",
+  # Ekrandan yazı kopyala: seçim penceresi
+  "Win32_System_LibraryLoader",
 ] }
 # "Şu an çalan" (GSMTC) — Tauri zaten bu sürümü derliyor
 windows = { version = "0.62", features = [
@@ -121,6 +125,10 @@ windows = { version = "0.62", features = [
   "Win32_NetworkManagement_WindowsFirewall",
   # Görev çubuğu: simgelerin yeri (UI Automation)
   "Win32_UI_Accessibility",
+  # Ekrandan yazı kopyala: Windows'un kendi OCR'ı
+  "Media_Ocr",
+  "Graphics_Imaging",
+  "Globalization",
 ] }
 # WinRT IAsyncOperation türü (Windows Hello doğrulamasını pencereye bağlarken adı gerekiyor)
 windows-future = "0.3"

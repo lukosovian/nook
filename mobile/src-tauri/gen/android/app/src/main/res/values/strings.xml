@@ -1,4 +1,12 @@
 <resources>
     <string name="app_name">"Nook"</string>
     <string name="main_activity_title">"Nook"</string>
+    <string name="short_hum">"Hum"</string>
+    <string name="short_hum_long">"Çalan şarkıyı bul"</string>
+    <string name="short_paste">"PC'ye yapıştır"</string>
+    <string name="short_paste_long">"Panodakini PC'ye gönder"</string>
+    <string name="short_shot">"Ekran görüntüsü"</string>
+    <string name="short_shot_long">"PC'nin ekran görüntüsü"</string>
+    <string name="short_wake">"PC'yi aç"</string>
+    <string name="short_wake_long">"PC'yi uzaktan aç"</string>
 </resources>

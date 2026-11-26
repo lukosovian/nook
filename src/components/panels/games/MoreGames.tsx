@@ -11,7 +11,7 @@ import { useNook } from "../../../store/nook";
 import { NookFigure } from "../../mascot/Figure";
 import { ACCENT, MiniNook, tintBg, tintText } from "../../ui/primitives";
 import { Header, Over, StartButton } from "./kit";
-import { tt } from "../../../lib/i18n";
+import { tt, dec } from "../../../lib/i18n";
 
 /** Oyun bitti: rekor, keyif, Nook'un tepkisi */
 function finish(game: string, score: number, good: number) {
@@ -36,6 +36,11 @@ export function Whack({ onBack }: { onBack: () => void }) {
   const best = useNook((s) => s.scores.whack ?? 0);
   const scoreRef = useRef(0);
   const timers = useRef<number[]>([]);
+  // Çıkan Nook'ların güncel hâli ve her çıkışın kimliği: eski çıkışın saati aynı delikteki yenisini indirmesin
+  const upRef = useRef(up);
+  upRef.current = up;
+  const popId = useRef<Record<number, number>>({});
+  const popSeq = useRef(0);
 
   useEffect(() => () => timers.current.forEach(window.clearTimeout), []);
 
@@ -48,13 +53,18 @@ export function Whack({ onBack }: { onBack: () => void }) {
       const elapsed = WHACK_MS - (end - Date.now());
       // Zamanla hızlanır: önce 900 ms görünür, sonda 450 ms
       const stay = Math.max(450, 900 - elapsed / 60);
-      setUp((u) => {
-        const free = [...Array(HOLES).keys()].filter((i) => !u[i]);
-        if (!free.length) return u;
+      const free = [...Array(HOLES).keys()].filter((i) => !upRef.current[i]);
+      if (free.length) {
         const i = free[Math.floor(Math.random() * free.length)];
-        timers.current.push(window.setTimeout(() => setUp((x) => (x[i] ? Object.fromEntries(Object.entries(x).filter(([k]) => Number(k) !== i)) : x)), stay));
-        return { ...u, [i]: Math.random() < 0.18 ? "angry" : "nook" };
-      });
+        const id = ++popSeq.current;
+        popId.current[i] = id;
+        const kind = Math.random() < 0.18 ? "angry" : "nook";
+        upRef.current = { ...upRef.current, [i]: kind };
+        setUp((u) => ({ ...u, [i]: kind }));
+        timers.current.push(
+          window.setTimeout(() => popId.current[i] === id && setUp((x) => Object.fromEntries(Object.entries(x).filter(([k]) => Number(k) !== i))), stay),
+        );
+      }
       timers.current.push(window.setTimeout(pop, Math.max(280, 650 - elapsed / 80)));
     };
     pop();
@@ -102,7 +112,7 @@ export function Whack({ onBack }: { onBack: () => void }) {
         right={
           <>
             <span style={{ color: tintText(ACCENT.orange) }}>{score}</span>
-            <span className="text-label-3">{(left / 1000).toFixed(1)}{" "}{tt("sn")}</span>
+            <span className="text-label-3">{dec(left / 1000)}{" "}{tt("sn")}</span>
           </>
         }
       />
@@ -487,7 +497,7 @@ export function Aim({ onBack }: { onBack: () => void }) {
             <span style={{ color: tintText(ACCENT.red) }}>{score}</span>
             {shots.streak >= 3 && <span style={{ color: tintText(ACCENT.yellow) }}>×{shots.streak}</span>}
             <span className="text-label-3">%{accuracy}</span>
-            <span className="text-label-3">{(left / 1000).toFixed(1)}{" "}{tt("sn")}</span>
+            <span className="text-label-3">{dec(left / 1000)}{" "}{tt("sn")}</span>
           </>
         }
       />

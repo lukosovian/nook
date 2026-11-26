@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ChevronRight, Droplet, MoreHorizontal } from "lucide-react";
-import { cached, CLOCK_MSG, getMedia, wakePc, drinkWater, type Pairing, type NowPlaying, type PcNote, type Status } from "../lib/pc";
+import { ChevronRight, MoreHorizontal } from "lucide-react";
+import { cached, CLOCK_MSG, getMedia, wakePc, drinkWater, PcError, type Pairing, type NowPlaying, type PcNote, type Status } from "../lib/pc";
 import { ChipNook, errText, Sheet, tintBg, tintText, useToast } from "../ui";
 import { LiveNook } from "../LiveNook";
 import { installUpdate, useInstallProgress, useMobileUpdate } from "../lib/update";
 import { diagnose } from "../lib/diagnose";
-import { native } from "../lib/native";
-import { onOutbox, pending } from "../lib/outbox";
+import { native, onNative } from "../lib/native";
+import { onOutbox, pending, queue } from "../lib/outbox";
 import type { Conn } from "../App";
 import { KeyButton, useDeck } from "./Keys";
 import { dayLabel, DIARY, useDiary } from "./Diary";
@@ -20,6 +20,7 @@ interface Tile {
   /** Masaüstündeki çip Nook'u (CHIP_NOOKS) */
   nook: string;
   label: string;
+  /** Kutucuğun kendi rengi: yalnızca mini Nook'ta ve rozette (her kutucukta başka) */
   color: string;
 }
 
@@ -32,9 +33,9 @@ const TILES: Tile[] = [
   { id: "clips", nook: "clip", label: "Pano", color: "#9B7BFF" },
   { id: "shelf", nook: "shelf", label: "Raf", color: "#2FD4C0" },
   { id: "notes", nook: "note", label: "Not", color: "#FF6A3D" },
-  { id: "hum", nook: "hum", label: "Hum", color: "#9B7BFF" },
-  { id: "notify", nook: "notify", label: "Bildirimler", color: "#9B7BFF" },
-  { id: "look", nook: "look", label: "Görünüm", color: "#FF5C8A" },
+  { id: "hum", nook: "hum", label: "Hum", color: "#E23BD6" },
+  { id: "notify", nook: "notify", label: "Bildirimler", color: "#FFD21F" },
+  { id: "look", nook: "look", label: "Görünüm", color: "#3CCF6E" },
   { id: "claude", nook: "claude", label: "Claude", color: "#D97757" },
 ];
 
@@ -112,25 +113,20 @@ export function HomeScreen({
     return online ? "Kapat, uyut, ekran görüntüsü" : "Aç, uzaktan açma rehberi";
   };
 
+  /** Kutucuğun sağ üstündeki canlı rozet: bekleyen Claude onayı, çalan müzik */
+  const badge = (t: Tile): React.ReactNode => {
+    if (!online) return null;
+    if (t.id === "claude" && status?.claude?.asks) return status.claude.asks;
+    if (t.id === "media" && playing?.playing) return <Equalizer />;
+    return null;
+  };
+
   return (
     <div className="safe flex min-h-screen flex-col gap-4 px-4">
       <header className="flex items-center gap-3 px-1 pt-1">
         <span className="min-w-0 flex-1">
           <span className="block font-round text-[26px] font-extrabold tracking-tight">{greeting()}</span>
-          <span className="mt-0.5 flex items-center gap-1.5 text-[13px] text-label-2">
-            <span className="h-2 w-2 rounded-full" style={{ background: online ? "#3ccf6e" : conn === "connecting" ? "#ffd23f" : "#f0545c" }} />
-            {conn === "online"
-              ? status?.locked
-                ? "PC açık · kilitli"
-                : "PC açık"
-              : conn === "connecting"
-                ? "Bağlanıyor…"
-                : conn === "auth"
-                  ? "Eşleşme geçersiz"
-                  : conn === "clock"
-                    ? "Saat farkı"
-                    : "Ulaşılamıyor"}
-          </span>
+          <span className="mt-0.5 block truncate text-[13px] text-label-2">{status?.name || pairing.name}</span>
         </span>
         <button onClick={() => setMenu(true)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-card text-label-2">
           <MoreHorizontal size={20} />
@@ -138,10 +134,11 @@ export function HomeScreen({
       </header>
 
       {/* PC'deki adadaki gibi canlı Nook; altında bilgisayarın durumu (dokununca Bilgisayar) */}
-      <Hero status={online ? status : null} nook={status?.nook} online={online} playing={!!playing?.playing} sub={subtitle(TILES[0])} onLook={() => online && onOpen("look")} onPc={() => onOpen("pc")} />
+      <Hero status={online ? status : null} conn={conn} locked={!!status?.locked} nook={status?.nook} online={online} playing={!!playing?.playing} sub={subtitle(TILES[0])} onLook={() => online && onOpen("look")} onPc={() => onOpen("pc")} />
 
       {/* Su Takibi ve Hızlı Bardak Ekleme */}
-      <WaterCard pairing={pairing} status={status} />
+      <WaterCard pairing={pairing} status={status} say={say} />
+      <NotifyPermCard />
 
       {conn === "clock" && <div className="rounded-3xl bg-red/10 p-4 text-[13.5px] text-red">{CLOCK_MSG}</div>}
       {conn === "auth" && (
@@ -223,8 +220,8 @@ export function HomeScreen({
 
       <h2 className="-mb-1 px-1 text-[11px] font-medium uppercase tracking-[0.12em] text-label-3">Nook'lar</h2>
       <section className="grid grid-cols-2 gap-2.5">
-        {TILES.filter((t) => t.id !== "pc" && (t.id !== "claude" || status?.claude || cached("claude"))).map((t) => (
-          <TileCard key={t.id} tile={t} sub={subtitle(t)} disabled={!online && !OFFLINE_OK.includes(t.id)} onClick={() => onOpen(t.id)} />
+        {TILES.filter((t) => t.id !== "pc" && (t.id !== "claude" || status?.claude || cached("claude")) && (t.id !== "argus" || status?.argus !== false)).map((t) => (
+          <TileCard key={t.id} tile={t} sub={subtitle(t)} badge={badge(t)} disabled={!online && !OFFLINE_OK.includes(t.id)} onClick={() => onOpen(t.id)} />
         ))}
       </section>
 
@@ -269,20 +266,22 @@ function greeting() {
   return h < 5 ? "İyi geceler" : h < 12 ? "Günaydın" : h < 18 ? "İyi günler" : h < 22 ? "İyi akşamlar" : "İyi geceler";
 }
 
-/** Nook'lar: kare kart, Nook üstte, adı ve iki satıra kadar durumu altta */
-function TileCard({ tile, sub, disabled, onClick }: { tile: Tile; sub: string; disabled: boolean; onClick: () => void }) {
+/** Nook'lar: koyu cam kart, renk yalnızca mini Nook'ta; sağ üstte canlı rozet; adı ve iki satıra kadar durumu altta */
+function TileCard({ tile, sub, badge, disabled, onClick }: { tile: Tile; sub: string; badge: React.ReactNode; disabled: boolean; onClick: () => void }) {
   return (
     <motion.button
       whileTap={disabled ? undefined : { scale: 0.96 }}
       disabled={disabled}
       onClick={onClick}
-      className="flex min-h-[118px] min-w-0 flex-col items-start rounded-[26px] border p-3 text-left disabled:opacity-40"
-      style={{ background: `linear-gradient(155deg, ${tintBg(tile.color, 17)}, ${tintBg(tile.color, 5)})`, borderColor: tintBg(tile.color, 30) }}
+      className="relative flex min-h-[118px] min-w-0 flex-col items-start rounded-[26px] border border-edge bg-[#0e0e10] p-3 text-left disabled:opacity-40"
     >
-      <ChipNook id={tile.nook} size={42} />
-      <span className="mt-auto block w-full pt-2 text-[15px] font-bold leading-tight" style={{ color: tintText(tile.color) }}>
-        {tile.label}
-      </span>
+      <ChipNook id={tile.nook} size={42} color={tile.color} />
+      {badge != null && (
+        <span className="absolute right-3 top-3 flex h-[22px] min-w-[22px] items-center justify-center rounded-full px-1.5 font-mono text-[11.5px] font-extrabold text-black" style={{ background: tile.color }}>
+          {badge}
+        </span>
+      )}
+      <span className="mt-auto block w-full pt-2 text-[15px] font-bold leading-tight text-label">{tile.label}</span>
       <span className="mt-0.5 line-clamp-2 block w-full text-[11.5px] leading-snug text-label-3">{sub}</span>
     </motion.button>
   );
@@ -325,6 +324,22 @@ function Row({ nook, color, label, sub, onClick }: { nook: string; color: string
   );
 }
 
+/** Çalan müzik rozeti: üç küçük çubuk */
+function Equalizer() {
+  return (
+    <span className="flex h-3 items-end gap-[2px]">
+      {[0, 1, 2].map((i) => (
+        <motion.span
+          key={i}
+          className="block h-1 w-[3px] rounded-full bg-black/80"
+          animate={{ height: [4, 12, 6, 10, 4] }}
+          transition={{ duration: 1.1, repeat: Infinity, delay: i * 0.18, ease: "easeInOut" }}
+        />
+      ))}
+    </span>
+  );
+}
+
 /** PC kapalıyken yapılıp gönderilmeyi bekleyen işler */
 function usePending() {
   const [n, setN] = useState(() => pending());
@@ -362,9 +377,12 @@ function useNowPlaying(pairing: Pairing, online: boolean) {
   return np;
 }
 
-function WaterCard({ pairing, status }: { pairing: Pairing; status: Status | null }) {
+function WaterCard({ pairing, status, say }: { pairing: Pairing; status: Status | null; say: (m: string) => void }) {
   const [localWater, setLocalWater] = useState<number | null>(null);
   const [drinking, setDrinking] = useState(false);
+  // PC kapalıyken sayılıp PC açılınca gönderilecek bardaklar
+  const [queued, setQueued] = useState(() => pending("water"));
+  useEffect(() => onOutbox(() => setQueued(pending("water"))), []);
 
   // PC'den taze su durumu geldiğinde iyimser yerel sayacı temizle
   useEffect(() => {
@@ -373,104 +391,215 @@ function WaterCard({ pairing, status }: { pairing: Pairing; status: Status | nul
     }
   }, [status?.water?.count]);
 
-  const waterCount = localWater ?? status?.water?.count ?? 0;
+  const waterCount = (localWater ?? status?.water?.count ?? 0) + queued;
   const waterGoal = status?.water?.goal ?? 8;
 
   const onDrink = async () => {
     setDrinking(true);
-    setLocalWater(waterCount + 1);
+    setLocalWater((localWater ?? status?.water?.count ?? 0) + 1);
     try {
       await drinkWater(pairing);
-    } catch {
-      // ignore
+    } catch (e) {
+      setLocalWater(null);
+      // PC kapalı ya da hazır değil: bardak bekler, PC açılınca sayılır
+      if (e instanceof PcError && (e.kind === "offline" || (e.status ?? 0) >= 500)) queue({ kind: "water", at: Date.now() });
+      else say(errText(e));
     }
     setTimeout(() => setDrinking(false), 800);
   };
 
+  // PC'de su hatırlatması kapalıysa kart yok (eski PC sürümü `every` göndermez: gösterilir)
+  if (status && (!status.water || status.water.every === 0)) return null;
+  const left = Math.max(0, waterGoal - waterCount);
   return (
-    <div className="flex items-center justify-between rounded-3xl border border-edge bg-card p-3.5">
-      <div className="flex items-center gap-3 min-w-0">
-        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-cyan-500/15 text-cyan-300">
-          <Droplet size={20} strokeWidth={2.3} fill="currentColor" />
+    <div className="rounded-3xl border border-edge bg-[#0e0e10] p-3.5">
+      <div className="flex items-center gap-3">
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center">
+          <ChipNook id="habits" size={38} color={TEAL} expression={drinking ? "happy" : "idle"} />
         </span>
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="text-[15px] font-bold text-white">Su Takibi</span>
-            <span className="rounded-full bg-cyan-500/20 px-2 py-0.5 text-[11px] font-bold text-cyan-300">
-              {waterCount}/{waterGoal} bardak
-            </span>
-          </div>
-          <p className="mt-0.5 truncate text-[11.5px] text-label-3">
-            {waterCount >= waterGoal ? "Bugünkü hedef tamam" : `${waterGoal - waterCount} bardak daha içmelisin`}
-          </p>
+        <div className="min-w-0 flex-1 leading-tight">
+          <span className="block text-[15px] font-bold">Su</span>
+          <span className="mt-0.5 block truncate text-[12px] text-label-3">
+            <span className="font-mono">
+              {waterCount}/{waterGoal}
+            </span>{" "}
+            · {left ? `${left} bardak kaldı` : "Bugünkü hedef tamam"}
+            {queued > 0 && ` · ${queued} bekliyor`}
+          </span>
         </div>
+        <motion.button
+          whileTap={{ scale: 0.9 }}
+          onClick={onDrink}
+          aria-label="Bir bardak içtim"
+          className="shrink-0 rounded-full px-4 py-2 font-mono text-[14px] font-extrabold"
+          style={{ background: tintBg(TEAL, drinking ? 30 : 18), color: tintText(TEAL) }}
+        >
+          +1
+        </motion.button>
       </div>
-
-      <motion.button
-        whileTap={{ scale: 0.92 }}
-        onClick={onDrink}
-        className="flex shrink-0 items-center gap-1.5 rounded-2xl px-4 py-2.5 text-[13.5px] font-bold text-black shadow-md transition-colors"
-        style={{
-          background: drinking ? "#67e8f9" : "#2fd4c0",
-          boxShadow: "0 2px 12px rgba(47, 212, 192, 0.35)",
-        }}
-      >
-        <span>+1</span>
-        <span>İçtim</span>
-      </motion.button>
+      {/* Damlalar: içilen bardaklar dolu (hedef en çok 12 damla gösterilir) */}
+      <div className="mt-3 flex gap-1">
+        {Array.from({ length: Math.min(12, Math.max(1, waterGoal)) }, (_, i) => (
+          <span
+            key={i}
+            className="h-3 flex-1 transition-colors"
+            style={{ borderRadius: "50% 50% 50% 50% / 60% 60% 40% 40%", background: i < waterCount ? TEAL : "rgb(255 255 255 / 0.08)" }}
+          />
+        ))}
+      </div>
     </div>
   );
 }
 
-/** Ana ekranın tepesi: canlı Nook (dokununca Görünüm), altında Bilgisayar satırı ve açık kalma, işlemci, bellek, boş disk */
-function Hero({ status, nook, online, playing, sub, onLook, onPc }: { status: Status | null; nook: Status["nook"]; online: boolean; playing: boolean; sub: string; onLook: () => void; onPc: () => void }) {
+const TEAL = "#3fbfa5";
+
+/** Nook Mobil'in kendi bildirimleri kapalıysa (su hatırlatması telefonda çıkamaz) uyarı; izin verilince kaybolur */
+function NotifyPermCard() {
+  const check = () => (native?.notifyEnabled ? native.notifyEnabled() : true);
+  const [on, setOn] = useState(check);
+  useEffect(() => {
+    const again = () => setOn(check());
+    const offs = [onNative("resume", again), onNative("notifyperm", again)];
+    return () => offs.forEach((off) => off());
+  }, []);
+  if (on) return null;
+  const amber = "#f2a33a";
+  return (
+    <section className="rounded-3xl p-4" style={{ background: tintBg(amber, 10), border: `1px solid ${tintBg(amber, 30)}` }}>
+      <p className="text-[15px] font-bold" style={{ color: tintText(amber) }}>
+        Bildirimler kapalı
+      </p>
+      <p className="mt-1 text-[13px] leading-snug text-label-2">Su hatırlatması telefonda çıkamıyor. Nook Mobil'e bildirim izni ver.</p>
+      <div className="mt-3 flex gap-2">
+        <button onClick={() => native?.askNotify?.()} className="flex-1 rounded-2xl py-3 text-[14.5px] font-bold text-black" style={{ background: amber }}>
+          İzin ver
+        </button>
+        <button onClick={() => native?.openNotifySettings?.()} className="flex-1 rounded-2xl bg-well py-3 text-[14.5px] font-semibold text-label">
+          Ayarlar
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** Ana ekranın tepesi: süzülen canlı Nook (dokununca Görünüm), altında PC'nin durum hapı, halka göstergeler ve ince Bilgisayar bağlantısı */
+function Hero({
+  status,
+  conn,
+  locked,
+  nook,
+  online,
+  playing,
+  sub,
+  onLook,
+  onPc,
+}: {
+  status: Status | null;
+  conn: Conn;
+  locked: boolean;
+  nook: Status["nook"];
+  online: boolean;
+  playing: boolean;
+  sub: string;
+  onLook: () => void;
+  onPc: () => void;
+}) {
   const st = status?.stats;
   const bat = st?.battery;
-  const green = "#8FE03A";
+  const color = nook?.color ?? "#ffffff";
+  const pill =
+    conn === "online"
+      ? { text: locked ? "PC açık · kilitli" : "PC açık", color: "#3ccf6e" }
+      : conn === "connecting"
+        ? { text: "Bağlanıyor…", color: "#ffd23f" }
+        : conn === "auth"
+          ? { text: "Eşleşme geçersiz", color: "#f0545c" }
+          : conn === "clock"
+            ? { text: "Saat farkı", color: "#f0545c" }
+            : { text: "PC kapalı", color: "#9a9aa2" };
   return (
-    <section
-      className="overflow-hidden rounded-[32px] border border-edge"
-      style={{ background: `radial-gradient(120% 75% at 50% 0%, ${tintBg(nook?.color ?? "#ffffff", 10)}, transparent 70%), var(--color-card)` }}
-    >
-      <div className={`flex justify-center pt-3.5 pb-0.5 ${online ? "" : "opacity-60 grayscale"}`} onClick={onLook}>
-        <LiveNook look={nook?.look} color={nook?.color} online={online} playing={playing} />
+    <section className="overflow-hidden rounded-[32px] border border-edge bg-[#0e0e10]">
+      <div className={`relative flex justify-center pt-3.5 ${online ? "" : "opacity-60 grayscale"}`} onClick={onLook}>
+        {/* Kendi renginde yumuşak hale ve yerdeki gölgesi; Nook üstünde süzülür */}
+        <span
+          className="pointer-events-none absolute left-1/2 top-[48%] h-[160px] w-[160px] -translate-x-1/2 -translate-y-1/2 rounded-full"
+          style={{ background: `radial-gradient(circle, ${tintBg(color, 22)} 0%, ${tintBg(color, 8)} 45%, transparent 70%)` }}
+        />
+        <motion.span
+          className="pointer-events-none absolute bottom-1 left-1/2 -ml-[43px] h-3 w-[86px] rounded-[50%]"
+          style={{ background: `radial-gradient(closest-side, ${tintBg(color, 55)}, transparent)` }}
+          animate={online ? { scaleX: [1, 0.82, 1], opacity: [0.9, 0.55, 0.9] } : undefined}
+          transition={{ duration: 3.6, repeat: Infinity, ease: "easeInOut" }}
+        />
+        <motion.div animate={online ? { y: [0, -7, 0] } : undefined} transition={{ duration: 3.6, repeat: Infinity, ease: "easeInOut" }}>
+          <LiveNook look={nook?.look} color={nook?.color} online={online} playing={playing} />
+        </motion.div>
       </div>
-      <motion.button whileTap={{ scale: 0.98 }} onClick={onPc} className="block w-full px-3 pb-3 text-left">
-        <span className="flex items-center gap-2.5 rounded-[22px] bg-well py-1.5 pl-1.5 pr-3">
-          <span className="flex h-[40px] w-[40px] shrink-0 items-center justify-center">
-            <ChipNook id="control" size={32} />
-          </span>
-          <span className="min-w-0 flex-1 leading-tight">
-            <span className="block text-[14.5px] font-semibold" style={{ color: tintText(green) }}>
-              Bilgisayar
-            </span>
-            <span className="mt-0.5 block truncate text-[11.5px] text-label-3">{bat ? `${bat.charging ? "Şarj oluyor" : "Pil"} %${bat.percent} · ${sub}` : sub}</span>
-          </span>
-          <ChevronRight size={18} className="shrink-0 text-label-3" />
+      <div className="flex justify-center pt-1">
+        <span className="flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-semibold" style={{ background: tintBg(pill.color, 14), color: tintText(pill.color) }}>
+          <span className="h-1.5 w-1.5 rounded-full" style={{ background: pill.color }} />
+          {pill.text}
         </span>
-        {status && st && (
-          <span className="mt-3 grid grid-cols-4 gap-2 px-1.5">
-            <Stat label="Açık" value={uptime(status.uptimeSec)} />
-            <Stat label="İşlemci" value={`%${Math.round(st.cpu)}`} frac={st.cpu / 100} color="#3d8bff" />
-            <Stat label="Bellek" value={`${gb(st.memUsed)} GB`} frac={st.memTotal ? st.memUsed / st.memTotal : 0} color="#8f6bff" />
-            <Stat label="Disk boş" value={`${gb(st.diskTotal - st.diskUsed)} GB`} frac={st.diskTotal ? st.diskUsed / st.diskTotal : 0} color="#f2a33a" />
-          </span>
-        )}
+      </div>
+      {status && st && (
+        <div className="mt-3.5 grid grid-cols-4 gap-1 px-3">
+          <Gauge label="İşlemci" value={`${Math.round(st.cpu)}`} frac={st.cpu / 100} color="#3d8bff" />
+          <Gauge label="Bellek" value={`${Math.round(st.memTotal ? (st.memUsed / st.memTotal) * 100 : 0)}`} frac={st.memTotal ? st.memUsed / st.memTotal : 0} color="#8f6bff" />
+          {st.gpu != null ? (
+            <Gauge label="Ekran kartı" value={`${Math.round(st.gpu)}`} frac={st.gpu / 100} color="#3fbfa5" />
+          ) : (
+            <Gauge
+              label={`${gb(st.diskTotal - st.diskUsed)} GB boş`}
+              value={`${Math.round(st.diskTotal ? (st.diskUsed / st.diskTotal) * 100 : 0)}`}
+              frac={st.diskTotal ? st.diskUsed / st.diskTotal : 0}
+              color="#3fbfa5"
+            />
+          )}
+          <Gauge label={`Açık ${uptime(status.uptimeSec)}`} value={shortUptime(status.uptimeSec)} frac={Math.min(1, status.uptimeSec / 86400)} color="#f2a33a" />
+        </div>
+      )}
+      <motion.button whileTap={{ scale: 0.98 }} onClick={onPc} className="mx-3 mb-1 mt-3 flex w-[calc(100%-24px)] items-center gap-2 border-t border-edge py-2.5 text-left">
+        <span className="min-w-0 flex-1 truncate text-[12.5px] text-label-3">
+          <span className="font-semibold text-label-2">Bilgisayar</span> · {bat ? `${bat.charging ? "Şarj oluyor" : "Pil"} %${bat.percent} · ${sub}` : sub}
+        </span>
+        <ChevronRight size={16} className="shrink-0 text-label-3" />
       </motion.button>
     </section>
   );
 }
 
-function Stat({ label, value, frac, color }: { label: string; value: string; frac?: number; color?: string }) {
+/** Halka gösterge: içinde eşit genişlikli rakamlar, altında adı */
+function Gauge({ label, value, frac, color }: { label: string; value: string; frac: number; color: string }) {
+  const r = 19;
+  const c = 2 * Math.PI * r;
   return (
-    <span className="flex min-w-0 flex-col">
-      <span className="truncate font-round text-[14px] font-bold leading-tight">{value}</span>
-      <span className="truncate text-[10.5px] text-label-3">{label}</span>
-      <span className={`mt-1 h-1 overflow-hidden rounded-full ${frac === undefined ? "" : "bg-black/25"}`}>
-        {frac !== undefined && <span className="block h-full rounded-full" style={{ width: `${Math.min(100, Math.max(4, frac * 100))}%`, background: color }} />}
+    <span className="flex min-w-0 flex-col items-center gap-1">
+      <span className="relative flex h-[46px] w-[46px] items-center justify-center">
+        <svg viewBox="0 0 46 46" className="absolute inset-0 -rotate-90">
+          <circle cx="23" cy="23" r={r} fill="none" stroke="rgb(255 255 255 / 0.08)" strokeWidth="4" />
+          <circle
+            cx="23"
+            cy="23"
+            r={r}
+            fill="none"
+            stroke={color}
+            strokeWidth="4"
+            strokeLinecap="round"
+            strokeDasharray={c}
+            strokeDashoffset={c * (1 - Math.min(1, Math.max(0.03, frac)))}
+            style={{ transition: "stroke-dashoffset 0.6s" }}
+          />
+        </svg>
+        <span className="font-mono text-[12.5px] font-bold tabular-nums">{value}</span>
       </span>
+      <span className="w-full truncate text-center text-[10.5px] text-label-3">{label}</span>
     </span>
   );
+}
+
+/** Halkanın içine sığan açık kalma süresi: 45d (dakika), 3s (saat), 2g (gün) */
+function shortUptime(sec: number) {
+  return sec >= 86400 ? `${Math.floor(sec / 86400)}g` : sec >= 3600 ? `${Math.floor(sec / 3600)}s` : `${Math.floor(sec / 60)}d`;
 }
 
 const TIP_KEY = "nook.outsideTipHidden";

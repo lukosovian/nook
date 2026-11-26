@@ -179,7 +179,7 @@ pub fn paste_plain() {
 
 #[cfg(windows)]
 mod imp {
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND};
+    use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HWND};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner, IsClipboardFormatAvailable, OpenClipboard,
         RegisterClipboardFormatW, SetClipboardData,
@@ -313,13 +313,19 @@ mod imp {
             std::ptr::copy_nonoverlapping(list.as_ptr() as *const u8, p.add(header), list.len() * 2);
             GlobalUnlock(h);
             let ok = !SetClipboardData(CF_HDROP, h as _).is_null();
+            // Pano almadıysa bellek hâlâ bizim
+            if !ok {
+                GlobalFree(h);
+            }
             // Yapıştırınca taşıma değil kopyalama olsun
             let effect = GlobalAlloc(GMEM_MOVEABLE, 4);
             if !effect.is_null() {
                 let e = GlobalLock(effect) as *mut u32;
                 e.write_unaligned(1); // DROPEFFECT_COPY
                 GlobalUnlock(effect);
-                SetClipboardData(format("Preferred DropEffect"), effect as _);
+                if SetClipboardData(format("Preferred DropEffect"), effect as _).is_null() {
+                    GlobalFree(effect);
+                }
             }
             CloseClipboard();
             if ok {
@@ -373,6 +379,10 @@ mod imp {
             std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
             GlobalUnlock(h);
             let ok = !SetClipboardData(CF_UNICODETEXT, h as _).is_null();
+            // Pano almadıysa bellek hâlâ bizim
+            if !ok {
+                GlobalFree(h);
+            }
             CloseClipboard();
             ok
         }

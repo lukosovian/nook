@@ -9,7 +9,7 @@ import { useEffect } from "react";
 import { EVENTS, isPrimary, subscribe, type ForegroundPayload, type GamePayload, type GamePeekPayload, type SysEvent } from "./bridge";
 import { getDeck, isDangerous, migratePinnedApps, pushIslandToast, runKey, type DeckStep } from "./deck";
 import { useNook } from "../store/nook";
-import { tt } from "./i18n";
+import { pct, tt } from "./i18n";
 
 export type AutoEvent = "charging" | "unplugged" | "battery-low" | "bt-in" | "bt-out" | "usb-in" | "online" | "offline";
 /** Nook Mobil'den gelen olaylar: telefon ev ağına geldi, şarja takıldı / çıkarıldı */
@@ -26,7 +26,13 @@ export type Trigger =
   /** back: bilgisayarın başına dönünce; değilse boşta kalınca (Nook uyuyunca) */
   | { kind: "idle"; back: boolean }
   | { kind: "lock"; locked: boolean }
-  | { kind: "phone"; event: PhoneEvent };
+  | { kind: "phone"; event: PhoneEvent }
+  /** Odak (Pomodoro) çalışması başlayınca / bitince ya da durdurulunca */
+  | { kind: "focus"; start: boolean }
+  /** Takvimdeki (kendi ya da abone) bir etkinlik başlayınca */
+  | { kind: "calendar" }
+  /** Bugünün yağış ihtimali bu yüzdeyi geçince (günde bir kez) */
+  | { kind: "rain"; chance: number };
 
 /** Tetiklense de yalnızca bunlar doğruysa çalışır */
 export type Condition =
@@ -62,7 +68,7 @@ export interface AutoRun {
 }
 
 /** Tetikleyici seçicideki sıra: simge (DECK_ICONS), renk ve varsayılan hâli */
-export const TRIGGERS: { id: string; label: string; hint: string; icon: string; color: string; make: () => Trigger }[] = [
+export const TRIGGERS: { id: string; label: string; hint: string; icon: string; color: string; make: () => Trigger; plus?: boolean }[] = [
   { id: "time", label: tt("Saat gelince"), hint: tt("Seçtiğin saatte, seçtiğin günlerde"), icon: "clock", color: "#ffd23f", make: () => ({ kind: "time", at: "09:00", days: [] }) },
   { id: "start", label: tt("Nook açılınca"), hint: tt("Nook her açıldığında; Windows açılınca başlıyorsa bilgisayar açılınca da"), icon: "sparkle", color: "#8f6bff", make: () => ({ kind: "start" }) },
   { id: "app", label: tt("Uygulama açılınca"), hint: tt("Seçtiğin uygulamaya geçince (öne gelince)"), icon: "app", color: "#3d8bff", make: () => ({ kind: "app", name: "" }) },
@@ -82,6 +88,10 @@ export const TRIGGERS: { id: string; label: string; hint: string; icon: string; 
   { id: "unlock", label: tt("Kilit açılınca"), hint: tt("Kilit ekranında oturumu açınca"), icon: "lock", color: "#3ccf6e", make: () => ({ kind: "lock", locked: false }) },
   { id: "phone-home", label: tt("Telefon eve gelince"), hint: tt("Telefon en az 20 dakika evden uzak kalıp ev Wi-Fi'ına yeniden bağlanınca (Nook Mobil gerekir)"), icon: "phone", color: "#2fd4c0", make: () => ({ kind: "phone", event: "home" }) },
   { id: "phone-charging", label: tt("Telefon şarja takılınca"), hint: tt("Telefon şarja takılınca (Nook Mobil gerekir)"), icon: "phone", color: "#3ccf6e", make: () => ({ kind: "phone", event: "charging" }) },
+  { id: "focus-start", label: tt("Odak başlayınca"), hint: tt("Odak (Pomodoro) çalışması başlayınca"), icon: "focus", color: "#f0545c", make: () => ({ kind: "focus", start: true }), plus: true },
+  { id: "focus-end", label: tt("Odak bitince"), hint: tt("Odak çalışması bitip molaya geçince ya da durdurulunca"), icon: "focus", color: "#3ccf6e", make: () => ({ kind: "focus", start: false }), plus: true },
+  { id: "calendar", label: tt("Etkinlik başlayınca"), hint: tt("Takvimdeki bir etkinliğin saati gelince (gün boyu olanlar hariç)"), icon: "calendar", color: "#3d8bff", make: () => ({ kind: "calendar" }), plus: true },
+  { id: "rain", label: tt("Yağmur ihtimali yüksekse"), hint: tt("Bugünün yağış ihtimali seçtiğin yüzdeyi geçince, günde bir kez (Hava durumu açık olmalı)"), icon: "rain", color: "#5ac8fa", make: () => ({ kind: "rain", chance: 60 }), plus: true },
   { id: "phone-unplugged", label: tt("Telefon şarjdan çıkınca"), hint: tt("Telefon şarjdan çıkınca (Nook Mobil gerekir)"), icon: "phone", color: "#f2a33a", make: () => ({ kind: "phone", event: "unplugged" }) },
 ];
 
@@ -98,10 +108,14 @@ export function triggerId(t: Trigger) {
       return t.locked ? "lock" : "unlock";
     case "phone":
       return `phone-${t.event}`;
+    case "focus":
+      return t.start ? "focus-start" : "focus-end";
     default:
       return t.kind;
   }
 }
+/** Seçicide görünenler: odak/takvim/yağmur yalnızca Ayarlar'da açıksa */
+export const pickableTriggers = () => TRIGGERS.filter((t) => !t.plus || useNook.getState().settings.autoTriggersPlus);
 export const triggerMeta = (t: Trigger) => TRIGGERS.find((x) => x.id === triggerId(t)) ?? TRIGGERS[0];
 
 const DAY_SHORT = [tt("Paz"), tt("Pzt"), tt("Sal"), tt("Çar"), tt("Per"), tt("Cum"), tt("Cmt")];
@@ -122,6 +136,7 @@ function daysLabel(days: number[]) {
 export function triggerLabel(t: Trigger) {
   if (t.kind === "time") return `${daysLabel(t.days)} ${t.at}`.replace(/^./, (c) => c.toLocaleUpperCase("tr"));
   if (t.kind === "app") return t.name ? tt("{0} açılınca", t.name) : tt("Uygulama seçilmedi");
+  if (t.kind === "rain") return tt("Yağmur ihtimali {0} üstündeyse", pct(t.chance));
   return triggerMeta(t).label;
 }
 
@@ -352,12 +367,27 @@ export function useAutomations() {
       const day = d.getDay();
       fire((t) => {
         if (t.kind !== "time") return false;
-        if (t.days.length && !t.days.includes(day)) return false;
         const target = minsOf(t.at);
-        const diff = nowMins - target;
-        return target >= 0 && diff >= 0 && diff <= 2;
+        // Gece yarısını aşan pencere (23:59 → 00:01): fark gün sonunda sarar, gün de tetiklenmesi gereken gün olur
+        const diff = (nowMins - target + 1440) % 1440;
+        const at = nowMins < target ? (day + 6) % 7 : day;
+        if (t.days.length && !t.days.includes(at)) return false;
+        // Pencere (3 dk) bekleme süresinden kısa: günde bir kez çalışır
+        return target >= 0 && diff <= 2;
       }, TIME_COOLDOWN_MS);
+      // Takvimde başlayan etkinlik (son bakıştan bu yana saati gelenler)
+      const now = d.getTime();
+      const st = useNook.getState();
+      if (st.settings.autoTriggersPlus && lastTick) {
+        const starts = [
+          ...st.extEvents.filter((e) => !e.allDay).map((e) => e.start),
+          ...st.events.filter((e) => !e.reminder && e.time).map((e) => new Date(`${e.day}T${e.time}`).getTime()),
+        ];
+        if (starts.some((t) => t > lastTick && t <= now && now - t <= 120_000)) fire((t) => t.kind === "calendar");
+      }
+      lastTick = now;
     };
+    let lastTick = 0;
     tick();
     const clock = window.setInterval(tick, 15_000);
 
@@ -395,8 +425,8 @@ export function useAutomations() {
         if (g.secs >= 15) fire((t) => t.kind === "game" && t.end);
       }),
       subscribe<SysEvent>(EVENTS.event, (e) => fire((t) => t.kind === "event" && t.event === e.kind)),
+      // Uyku durumunu useIdleFeed yazar (önce burada yazılırsa "hoş geldin" kartı hiç çıkmıyordu)
       subscribe<boolean>(EVENTS.idle, (asleep) => {
-        useNook.getState().setAsleep(asleep);
         fire((t) => t.kind === "idle" && t.back === !asleep);
       }),
       subscribe<boolean>(EVENTS.locked, (locked) => fire((t) => t.kind === "lock" && t.locked === locked)),
@@ -407,6 +437,27 @@ export function useAutomations() {
         if (k) void runKey(k);
       }),
     ];
+    // Odak ve yağmur: depodaki değişimden
+    const plus = () => useNook.getState().settings.autoTriggersPlus;
+    // Yağmur: günde bir kez, bugünün ihtimali eşiği geçince
+    let rainDay = "";
+    offs.push(
+      useNook.subscribe((s, prev) => {
+        if (!plus()) return;
+        const was = prev.focus?.phase === "work";
+        const is = s.focus?.phase === "work";
+        if (is !== was) fire((t) => t.kind === "focus" && t.start === is);
+        const w = s.weather;
+        if (w && w !== prev.weather) {
+          const today = new Date().toDateString();
+          const hit = (t: Trigger) => t.kind === "rain" && w.rainChance >= t.chance;
+          if (rainDay !== today && getAutomations().some((a) => a.on && hit(a.when))) {
+            rainDay = today;
+            fire(hit, 12 * 60 * 60_000);
+          }
+        }
+      }),
+    );
     return () => {
       window.clearInterval(clock);
       window.clearTimeout(boot);

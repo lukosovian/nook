@@ -22,7 +22,8 @@ export type ShortcutKey =
   | "plainPasteShortcut"
   | "liveShortcut"
   | "outputShortcut"
-  | "snippetShortcut";
+  | "snippetShortcut"
+  | "ocrShortcut";
 
 export interface ShortcutInfo {
   key: ShortcutKey;
@@ -42,6 +43,7 @@ export const SHORTCUTS: ShortcutInfo[] = [
   { key: "liveShortcut", label: tt("Yayın maskesini aç / kapat"), clearable: true },
   { key: "outputShortcut", label: tt("Ses çıkışını değiştir"), clearable: true },
   { key: "snippetShortcut", label: tt("Parçacık seç ve yapıştır"), clearable: true },
+  { key: "ocrShortcut", label: tt("Ekrandaki yazıyı seç ve kopyala"), clearable: true },
 ];
 
 const BROWSERS = /chrome|edge|brave|opera|vivaldi|firefox/i;
@@ -80,6 +82,7 @@ const KNOWN: Record<string, Known | Known[]> = {
   "ctrl+alt+h": { what: tt("JetBrains IDE'lerinde çağrı hiyerarşisi"), apps: JETBRAINS },
   "ctrl+alt+s": { what: tt("JetBrains IDE'lerinde ayarlar"), apps: JETBRAINS },
   "ctrl+alt+p": { what: tt("JetBrains IDE'lerinde parametre çıkarma"), apps: JETBRAINS },
+  "ctrl+alt+t": { what: tt("JetBrains IDE'lerinde Surround With"), apps: JETBRAINS },
 };
 
 const norm = (combo: string) => combo.toLowerCase().replace(/\s+/g, "");
@@ -132,7 +135,7 @@ export function conflictOf(combo: string, apps: string[]): string | null {
 }
 
 /** Rust'ın kısayolları kaydettiği sıra (src-tauri/src/shortcut.rs): aynı tuşlar iki işe verildiyse önce gelen kazanır */
-const REGISTER_ORDER: ShortcutKey[] = ["shortcut", "askShortcut", "voiceShortcut", "shieldShortcut", "shelfShortcut", "plainPasteShortcut", "outputShortcut", "liveShortcut", "humShortcut", "snippetShortcut"];
+const REGISTER_ORDER: ShortcutKey[] = ["shortcut", "askShortcut", "voiceShortcut", "shieldShortcut", "shelfShortcut", "plainPasteShortcut", "outputShortcut", "liveShortcut", "humShortcut", "snippetShortcut", "ocrShortcut"];
 
 /** Aynı kombinasyon Nook'ta başka bir işe de verildiyse ve o önce kaydediliyorsa, o iş (bu kısayol çalışmaz) */
 export function duplicateOf(settings: Settings, key: ShortcutKey): ShortcutInfo | null {

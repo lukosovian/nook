@@ -1,5 +1,5 @@
 /** Birim çevirici: "10 km mi", "5 kg to lb", "100 f c", "2 gb mb", "90 dk sa" */
-import { formatNumber } from "./calc";
+import { formatNumber, parseNum } from "./calc";
 
 type Unit = { group: string; factor: number; label: string };
 
@@ -70,7 +70,7 @@ export interface Conversion {
 export function convert(query: string): Conversion | null {
   const m = RE.exec(query);
   if (!m) return null;
-  const v = parseFloat(m[1].replace(",", "."));
+  const v = parseNum(m[1]);
   const from = UNITS.get(m[2].toLowerCase());
   const to = UNITS.get(m[3].toLowerCase());
   if (!Number.isFinite(v) || !from || !to || from.group !== to.group || from.label === to.label) return null;

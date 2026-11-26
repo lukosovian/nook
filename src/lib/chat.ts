@@ -9,6 +9,8 @@ import { functions, runTool, systemPrompt } from "./aiTools";
 import { useNook, type ChatItem } from "../store/nook";
 import { nookName } from "./look";
 import { tt } from "./i18n";
+import { emit, emitTo } from "@tauri-apps/api/event";
+import { inTauri, isPrimary, subscribe } from "./bridge";
 
 /** Modele gönderilen geçmiş (son N mesaj). */
 const HISTORY = 20;
@@ -27,7 +29,23 @@ const sleep = (ms: number, signal: AbortSignal) =>
 
 let controller: AbortController | null = null;
 
+/**
+ * Sohbet yalnızca ana adada yürür: Studio ya da öbür ekrandaki ada soruyu ona iletir. İki pencere
+ * aynı anda cevap akıtınca birinin kaydı öbürünün sohbetini siliyordu.
+ */
+const SEND_EVENT = "nook://chat-send";
+const STOP_EVENT = "nook://chat-stop";
+const BUSY_EVENT = "nook://chat-busy";
+const remote = inTauri && !isPrimary;
+if (inTauri && isPrimary) {
+  subscribe<{ text: string; opts: Parameters<typeof sendChat>[1] }>(SEND_EVENT, (m) => void sendChat(m.text, m.opts));
+  subscribe(STOP_EVENT, () => stopChat());
+  // "Cevap yazılıyor" durumu kaydedilmez; öbür pencereler durdur düğmesini bununla gösterir
+  useNook.subscribe((st, prev) => st.chatBusy !== prev.chatBusy && void emit(BUSY_EVENT, st.chatBusy).catch(() => {}));
+} else if (remote) subscribe<boolean>(BUSY_EVENT, (busy) => useNook.getState().setChatBusy(busy));
+
 export function stopChat() {
+  if (remote) return void emitTo("island", STOP_EVENT, null).catch(() => {});
   controller?.abort();
 }
 
@@ -51,11 +69,12 @@ export async function sendChat(text: string, opts: { image?: string | null; voic
   if (!key) {
     s.pushToast(
       claude
-        ? { kind: "chat", title: tt("Önce Claude anahtarı lazım"), detail: tt("Ayarlar › Sohbet ve asistan'da nasıl alınacağı yazıyor"), ms: 6000 }
-        : { kind: "chat", title: tt("Önce Gemini anahtarı lazım"), detail: tt("Ücretsiz alınır; Ayarlar › Sohbet ve asistan'da nasıl alınacağı yazıyor"), ms: 6000 },
+        ? { kind: "chat", title: tt("Önce Claude anahtarı lazım"), detail: tt("Ayarlar › Sohbet ve asistan'da nasıl alınacağı yazıyor"), ms: 6000, force: true }
+        : { kind: "chat", title: tt("Önce Gemini anahtarı lazım"), detail: tt("Ücretsiz alınır; Ayarlar › Sohbet ve asistan'da nasıl alınacağı yazıyor"), ms: 6000, force: true },
     );
     return;
   }
+  if (remote) return void emitTo("island", SEND_EVENT, { text, opts }).catch(() => {});
   let model = claude ? s.settings.claudeModel || CLAUDE_DEFAULT : s.settings.aiModel;
   // Sesli komut: hızlı model (Flash) — Pro uzun uzun düşünüp bekletmesin
   if (!claude && opts.quick && key) model = pickQuickModel(await modelsFor(key).catch(() => [])) ?? model;
@@ -81,6 +100,7 @@ export async function sendChat(text: string, opts: { image?: string | null; voic
   s.care(1);
 
   controller = new AbortController();
+  const ctl = controller;
   let reply = "";
   try {
     if (!model) throw new Error(tt("Ayarlar'dan bir model seç"));
@@ -189,7 +209,8 @@ export async function sendChat(text: string, opts: { image?: string | null; voic
       if (reply && !reply.endsWith(" ")) reply += " ";
     }
   } catch (e) {
-    if ((e as Error).name !== "AbortError") {
+    // Durdurulan cevap hata sayılmasın (Claude SDK'sı durdurmada AbortError değil kendi hatasını atar)
+    if ((e as Error).name !== "AbortError" && !ctl.signal.aborted) {
       reply = reply || tt("Bir sorun çıktı: {0}", claude ? await claudeErrorText(e) : aiErrorText(e));
       useNook.getState().patchChat(replyId, { text: reply, error: true });
     }
@@ -203,7 +224,7 @@ export async function sendChat(text: string, opts: { image?: string | null; voic
     if (!final && !st.chat.find((m) => m.id === replyId)?.notes?.length) st.patchChat(replyId, { text: "…" });
     // Ada kapalıyken cevap bittiyse küçük bir kartla haber ver
     if (!st.hovered && final) {
-      st.pushToast({ kind: "chat", title: nookName(), detail: final.length > 70 ? `${final.slice(0, 70)}…` : final });
+      st.pushToast({ kind: "chat", title: nookName(), detail: final.length > 70 ? `${final.slice(0, 70)}…` : final, force: true });
     }
   }
 }

@@ -9,6 +9,14 @@ import { note } from "./log";
 import { useNook } from "../store/nook";
 import { appsCached as listApps, sttTranscribe } from "./bridge";
 import { lang, LANG_NAME_TR, tt, type Lang } from "./i18n";
+import { CLAUDE_DEFAULT, claudeOnce } from "./anthropic";
+
+/** Claude seçili ve anahtarı varsa onun anahtarı ve modeli (günlük, çeviri Claude'la yapılır) */
+export function claudeAsk(): { key: string; model: string } | null {
+  const s = useNook.getState().settings;
+  const key = s.claudeKey.trim();
+  return s.aiProvider === "claude" && key ? { key, model: s.claudeModel || CLAUDE_DEFAULT } : null;
+}
 
 /** Kotası dolan model bir süre denenmesin (her kopyalamada boşa istek gitmesin). */
 const resting = new Map<string, number>();
@@ -124,7 +132,13 @@ async function transcribeGemini(wavBase64: string): Promise<string> {
     true,
     true,
   );
-  if (text === null) throw new Error("Sesli komut için Ayarlar'a Gemini API anahtarını eklemen lazım");
+  if (text === null)
+    // Claude ses dinleyemez: Claude seçiliyse yazıya dökmenin iki yolunu söyle
+    throw new Error(
+      useNook.getState().settings.aiProvider === "claude"
+        ? tt("Sesli komutu Claude yazıya dökemiyor; Ayarlar'da “Bilgisayarda yazıya dök”ü aç ya da bir Gemini API anahtarı ekle")
+        : tt("Sesli komut için Ayarlar'a Gemini API anahtarını eklemen lazım"),
+    );
   return text.replace(/^["“]|["”]$/g, "").trim();
 }
 
@@ -195,7 +209,7 @@ export function looksForeign(raw: string): boolean {
  */
 export function translateMode(): "gemini" | "free" | "ask" | "off" {
   const s = useNook.getState().settings;
-  if (s.geminiKey.trim()) return "gemini";
+  if (s.geminiKey.trim() || claudeAsk()) return "gemini";
   return s.freeTranslate === true ? "free" : s.freeTranslate === false ? "off" : "ask";
 }
 
@@ -208,9 +222,11 @@ export async function translateToUser(text: string, allowFree = useNook.getState
   // Önceden düşünen modelle 30 sn bekliyor, sık sık zaman aşımına düşüp hiç çeviri göstermiyordu.
   const system = `Kullanıcının kopyaladığı metni ${LANG_NAME_TR[lang]} diline çevir. Yalnızca çeviriyi yaz; açıklama, tırnak ya da dil adı ekleme. Metin zaten bu dildeyse ya da çevrilecek bir şey değilse (kod, isim, sayı) yalnızca - yaz.`;
   let out: string | null | undefined;
+  // Claude seçiliyse çeviri de Claude'la (anahtarı varsa)
+  const claude = claudeAsk();
   for (let attempt = 0; attempt < 2 && out === undefined; attempt++) {
     if (attempt) await new Promise((r) => window.setTimeout(r, 600));
-    out = await askRace([{ text }], system).catch((e) => {
+    out = await (claude ? claudeOnce(claude.key, claude.model, text, system, AbortSignal.timeout(20_000)) : askRace([{ text }], system)).catch((e) => {
       note(`çeviri denemesi ${attempt + 1}: ${(e as Error).message}`);
       return undefined;
     });

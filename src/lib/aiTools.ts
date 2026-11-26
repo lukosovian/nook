@@ -9,7 +9,8 @@ import { listApps, mediaControl, musicFind, openPath, quickSet, quickVolume, typ
 import { mmss, PHASE_LABEL, remaining, startFocus, stopFocus } from "./focus";
 import type { FunctionDecl } from "./ai";
 import { calendar, dayLabel, epLabel, findItem, markWatched, matchTitle, parseEpisode, pickPool, useArgus, watching, weekStats, type ArgusItem } from "./argus";
-import { useNook } from "../store/nook";
+import { dayKey, useNook } from "../store/nook";
+import { parseRemind } from "./remind";
 import { describeLook, nookName } from "./look";
 import { lang, LANG_NAME_TR, locale, tt } from "./i18n";
 
@@ -94,6 +95,16 @@ export const FUNCTIONS: FunctionDecl[] = [
     },
     ["action"],
   ),
+  fn(
+    "set_reminder",
+    "Belirli bir tarih ve saatte (ya da her hafta belli günlerde) çalacak bir hatırlatıcı kurar: 'yarın 9'da sunumu hatırlat', 'cuma faturayı hatırlat', 'her salı 10:00 ders'. Kısa süreli sayaç için set_timer, saat başı uyanma için set_alarm kullan.",
+    {
+      text: { type: "string", description: "Neyin hatırlatılacağı; kullanıcının zaman sözleri de içinde kalabilir: 'yarın 9:00 sunum'" },
+      at: { type: "string", description: "Çalacağı yerel tarih ve saat, saat dilimi olmadan: 2026-11-27T09:00. Bilmiyorsan boş bırak." },
+      weekdays: { type: "array", items: { type: "integer" }, description: "Yalnızca kullanıcı 'her salı', 'hafta içi' gibi tekrar isterse: günler (0 pazar … 6 cumartesi)" },
+    },
+    ["text"],
+  ),
   fn("add_note", "Kullanıcının hızlı notuna bir satır ekler.", { text: { type: "string" } }, ["text"]),
   fn("media", "Çalan müziği/videoyu yönetir.", { action: { type: "string", enum: ["toggle", "next", "prev"] } }, ["action"]),
   fn("open_app", "Bilgisayardaki bir uygulamayı adıyla açar (ör. Spotify, Discord, Steam).", { name: { type: "string" } }, ["name"]),
@@ -123,8 +134,30 @@ export const FUNCTIONS: FunctionDecl[] = [
   ),
 ];
 
-/** Argus yalnızca bu bilgisayarda varsa modele tanıtılır */
-export const functions = () => (useArgus.getState().snap ? [...FUNCTIONS, ...ARGUS_FUNCTIONS] : FUNCTIONS);
+/** Argus yalnızca bu bilgisayarda varsa modele tanıtılır; hatırlatıcı aracı Ayarlar'dan kapatılabilir */
+export const functions = () => {
+  const own = useNook.getState().settings.aiReminders ? FUNCTIONS : FUNCTIONS.filter((f) => f.name !== "set_reminder");
+  return useArgus.getState().snap ? [...own, ...ARGUS_FUNCTIONS] : own;
+};
+
+/** Hatırlatıcı kurar (Hatırlatıcı modülündekiyle aynı kayıt): dakikaya yukarı yuvarlanır; `days` doluysa her hafta o günlerde */
+export function addReminder(title: string, at: number, days?: number[]) {
+  const d = new Date(Math.ceil(at / 60_000) * 60_000);
+  useNook.getState().addEvent({ day: dayKey(d), time: d.toTimeString().slice(0, 5), title, remind: 0, reminder: true, ...(days?.length ? { days } : {}) });
+}
+
+/** Hatırlatıcının kısa anlatımı: "Cuma 27 Kas 09:00" ya da "Her Sal, Per 10:00" */
+export function remindLabel(at: number, days?: number[]) {
+  const d = new Date(at);
+  const hm = d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  if (days?.length) {
+    const names = [...days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((x) => new Date(2026, 10, 1 + x).toLocaleDateString(locale(), { weekday: "short" }));
+    return tt("Her {0} {1}", names.join(", "), hm);
+  }
+  if (dayKey(d) === dayKey()) return tt("Bugün {0}", hm);
+  if (dayKey(d) === dayKey(new Date(Date.now() + 86_400_000))) return tt("Yarın {0}", hm);
+  return `${d.toLocaleDateString(locale(), { weekday: "short", day: "numeric", month: "short" })} ${hm}`;
+}
 
 /** Sohbet içinde araç sonucunu gösteren küçük etiket */
 export interface ToolNote {
@@ -139,12 +172,12 @@ const describe = (i: ArgusItem) =>
 const num = (v: unknown, d = 0) => (typeof v === "number" ? v : Number(v ?? d)) || d;
 const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
 
-const QUICK_LABEL: Record<QuickKey, [string, string]> = {
-  wifi: ["Wi-Fi açıldı", "Wi-Fi kapatıldı"],
-  bluetooth: ["Bluetooth açıldı", "Bluetooth kapatıldı"],
-  dark: ["Karanlık mod açıldı", "Aydınlık moda geçildi"],
-  mute: ["Ses kapatıldı", "Ses açıldı"],
-  mic: ["Mikrofon kapatıldı", "Mikrofon açıldı"],
+const QUICK_LABEL: Record<QuickKey, () => [string, string]> = {
+  wifi: () => [tt("Wi-Fi açıldı"), tt("Wi-Fi kapatıldı")],
+  bluetooth: () => [tt("Bluetooth açıldı"), tt("Bluetooth kapatıldı")],
+  dark: () => [tt("Karanlık mod açıldı"), tt("Aydınlık moda geçildi")],
+  mute: () => [tt("Ses kapatıldı"), tt("Ses açıldı")],
+  mic: () => [tt("Mikrofon kapatıldı"), tt("Mikrofon açıldı")],
 };
 
 /** Aracı çalıştırır; modele dönen sonuç ve sohbette gösterilecek etiket. */
@@ -181,7 +214,7 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
         const minutes = Math.max(1, num(args.minutes, 5));
         const at = Date.now() + minutes * 60_000;
         const d = new Date(at);
-        s.addAlarm({ hour: d.getHours(), minute: d.getMinutes(), label: str(args.label) || `${minutes} dk zamanlayıcı`, repeat: "once", oneShot: true, at });
+        s.addAlarm({ hour: d.getHours(), minute: d.getMinutes(), label: str(args.label) || tt("{0} dk zamanlayıcı", minutes), repeat: "once", oneShot: true, at });
         return { result: `${minutes} dakikalık zamanlayıcı kuruldu, ${clock({ hour: d.getHours(), minute: d.getMinutes() })}'de çalacak.`, note: { icon: "alarm", text: tt("{0} dk sonra çalacak", minutes) } };
       }
       case "quick_set": {
@@ -189,7 +222,7 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
         if (!(key in QUICK_LABEL)) throw new Error("bilinmeyen ayar");
         const on = args.on === true || args.on === "true";
         await quickSet(key, on);
-        const text = QUICK_LABEL[key][on ? 0 : 1];
+        const text = QUICK_LABEL[key]()[on ? 0 : 1];
         return { result: `${text}.`, note: { icon: "toggle", text } };
       }
       case "focus": {
@@ -201,6 +234,35 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
         startFocus("work", 0, mins);
         return { result: `${mins} dakikalık odak başladı.`, note: { icon: "focus", text: tt("{0} dk odak başladı", mins) } };
       }
+      case "set_reminder": {
+        if (!s.settings.aiReminders) return { result: "Hatırlatıcı kurma Ayarlar'da kapalı.", note: { icon: "error", text: tt("Sohbetten hatırlatıcı kapalı") } };
+        const raw = str(args.text).trim();
+        const now = Date.now();
+        const parsed = parseRemind(raw, now, lang);
+        const title = (parsed?.title || raw).trim() || tt("Hatırlatma");
+        let at = parsed?.at;
+        let days = parsed?.days;
+        const iso = args.at ? Date.parse(str(args.at)) : NaN;
+        if (Number.isFinite(iso)) at = iso;
+        const wd = Array.isArray(args.weekdays) ? [...new Set(args.weekdays.map(Number).filter((x) => Number.isInteger(x) && x >= 0 && x <= 6))] : [];
+        if (wd.length) {
+          // Her hafta bu günlerde: saati verilen andan (yoksa 09:00), ilk çalışı sıradaki uygun gün
+          days = wd.sort();
+          const t = at ? new Date(at) : null;
+          const [h, m] = t ? [t.getHours(), t.getMinutes()] : [9, 0];
+          const base = new Date(now);
+          at = undefined;
+          for (let i = 0; i < 8 && at === undefined; i++) {
+            const c = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i, h, m).getTime();
+            if (c > now && days.includes(new Date(c).getDay())) at = c;
+          }
+        }
+        if (!at || at <= now) return { result: "Hatırlatmanın zamanı anlaşılamadı ya da geçmişte kaldı; kullanıcıya ne zaman hatırlatacağını sor.", note: { icon: "error", text: tt("Zamanı anlayamadım") } };
+        addReminder(title, at, days);
+        playAntic("hop");
+        const when = remindLabel(at, days);
+        return { result: `Hatırlatıcı kuruldu: "${title}", ${when}.`, note: { icon: "alarm", text: `${when} · ${title}` } };
+      }
       case "add_note": {
         const text = str(args.text).trim();
         s.setNote(s.note ? `${s.note}\n${text}` : text);
@@ -211,7 +273,7 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
         const action = str(args.action) as "toggle" | "next" | "prev";
         if (!s.media) return { result: "Şu an çalan bir şey yok.", note: { icon: "music", text: tt("Çalan bir şey yok") } };
         await mediaControl(action);
-        const text = action === "next" ? "Sonraki parça" : action === "prev" ? "Önceki parça" : s.media.playing ? "Duraklatıldı" : "Oynatılıyor";
+        const text = action === "next" ? tt("Sonraki parça") : action === "prev" ? tt("Önceki parça") : s.media.playing ? tt("Duraklatıldı") : tt("Oynatılıyor");
         return { result: `${text}.`, note: { icon: "music", text } };
       }
       case "open_app": {
@@ -340,7 +402,7 @@ export function systemPrompt(): string {
     `Kişiliğin: neşeli, meraklı, biraz şakacı ve kullanıcına bağlı. Her zaman ${LANG_NAME_TR[lang]} konuş; kullanıcı başka dilde yazarsa onun dilinde cevap ver.`,
     `Kullanıcıyla konuşuyorsun: ona asla '${name}' diye hitap etme, ${name} sensin. Adını biliyorsan adıyla, bilmiyorsan hitapsız konuş.`,
     "Kısa konuş: çoğunlukla 1-2 cümle. Emojiyi çok az kullan. Yapay zekâ olduğunu vurgulama.",
-    "Bir iş istenirse (alarm, zamanlayıcı, odak, Wi-Fi, mikrofon, not, müzik, uygulama, arama) uygun aracı kullan.",
+    "Bir iş istenirse (alarm, zamanlayıcı, hatırlatıcı, odak, Wi-Fi, mikrofon, not, müzik, uygulama, arama) uygun aracı kullan.",
     "Kullanıcı ekran görüntüsü eklediyse görüntüye bakarak somut, adım adım ama kısa cevap ver.",
     "Aracı kullandıktan sonra ne yaptığını onaylayan tek, doğal bir cümle kur. Örnek: 'Tamam, yarın 08:00'e toplantı alarmını kurdum!'",
     "Araçları yalnızca kullanıcı açıkça isterse kullan. Saat ya da gün belirsizse önce sor.",

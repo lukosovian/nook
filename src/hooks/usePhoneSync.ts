@@ -78,7 +78,10 @@ function mirror() {
       pads: pads.map((p) => ({ id: p.id, title: p.title, text: p.text, at: p.at })),
       padId,
       claude: claudeMirror(),
-      water: { ...waterInfo(), count: getTodayWater(), goal: useHabits.getState().waterGoal },
+      // PC'den telefona haberler: Claude onayları telefona da bildirim olarak gitsin mi (köprü yeni istekleri buna bakarak iletir)
+      push: { claude: useNook.getState().settings.phoneClaudeAsks !== false },
+      // quiet: PC'nin sessiz saatleri; telefon kendi sayacıyla hatırlatırken bu aralıkta susar
+      water: { ...waterInfo(), count: getTodayWater(), goal: useHabits.getState().waterGoal, quiet: useNook.getState().settings.quietHours ?? null },
       habits: useHabits.getState().habits,
       shelf: shelf.map((i) => ({ id: i.id, name: i.name, ext: i.ext, size: i.size, isDir: i.isDir, isImage: i.isImage, pinned: !!i.pinned, addedAt: i.addedAt, path: i.path })),
       // Nook'un günlüğü: son iki hafta, en yeni önce
@@ -185,7 +188,7 @@ export function usePhoneSync() {
     void remoteEnabled().then(setBridge);
     const offBridge = subscribe<boolean>(EVENTS.remoteEnabled, setBridge);
     const unsub = useNook.subscribe((st, prev) => {
-      if (st.clips !== prev.clips || st.pads !== prev.pads || st.padId !== prev.padId || st.hums !== prev.hums || st.shelf !== prev.shelf || st.diary !== prev.diary || st.deck !== prev.deck || st.automations !== prev.automations || st.reminder !== prev.reminder || st.settings.waterEvery !== prev.settings.waterEvery) schedule();
+      if (st.clips !== prev.clips || st.pads !== prev.pads || st.padId !== prev.padId || st.hums !== prev.hums || st.shelf !== prev.shelf || st.diary !== prev.diary || st.deck !== prev.deck || st.automations !== prev.automations || st.reminder !== prev.reminder || st.settings.waterEvery !== prev.settings.waterEvery || st.settings.quietHours !== prev.settings.quietHours || st.settings.phoneClaudeAsks !== prev.settings.phoneClaudeAsks) schedule();
     });
     // Su sayacı ve mikrofon/ses durumu düzenli olarak telefon aynasında tazelenir
     const tick = window.setInterval(() => {

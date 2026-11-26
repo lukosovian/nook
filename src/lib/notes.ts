@@ -320,7 +320,42 @@ export type DemoId =
   | "multiday"
   | "habitstreak"
   | "quicktimer"
-  | "countdowndays";
+  | "countdowndays"
+  | "remindsuffix"
+  | "searchfix"
+  | "aftersleep"
+  | "esckeys"
+  | "chatstop"
+  | "scratchkeys"
+  | "studiochat"
+  | "quietown"
+  | "calendarnight"
+  | "micfree"
+  | "molefix"
+  | "phoneclaude"
+  | "calweekdays"
+  | "searchgroups"
+  | "notiftimes"
+  | "alarmday"
+  | "focuslaps"
+  | "lyricsbar"
+  | "remindeve"
+  | "dropkeys"
+  | "changedsettings"
+  | "chatchip"
+  | "todayspark"
+  | "studiokeys"
+  | "ocrcopy"
+  | "winlayouts"
+  | "searchcmds"
+  | "netdrop"
+  | "meetjoin"
+  | "aireminder"
+  | "clipremind"
+  | "autotriggers"
+  | "weekdiary"
+  | "batterycare"
+  | "mobile0315";
 
 export interface NoteItem {
   title: string;
@@ -339,6 +374,188 @@ export interface PatchNote {
 }
 
 export const NOTES: PatchNote[] = [
+  {
+    version: "0.3.15",
+    date: tt("26 Kasım 2026"),
+    headline: tt("Ekrandan yazı kopyalama, pencere düzenleri, aramada komutlar ve pil bakımı"),
+    items: [
+      {
+        title: tt("Ekrandan yazı kopyala"),
+        text: tt("Ctrl+Alt+T'ye bas, ekranda bir alan seç: içindeki yazı panoya kopyalanır. Windows'un kendi metin tanımasıyla, internetsiz çalışır. Kısayolu Ayarlar › Kısayollar'dan değiştirebilir ya da kapatabilirsin."),
+        demo: "ocrcopy",
+      },
+      {
+        title: tt("Pencere düzenleri"),
+        text: tt("Kontrol › Pencere düzenleri'nde açık pencerelerin yerini \"İş\" ya da \"Oyun\" diye kaydet; tek tıkla hepsi kaydettiğin yere döner. O an açık olmayan uygulamaları Nook söyler."),
+        demo: "winlayouts",
+      },
+      {
+        title: tt("Aramada eylem komutları"),
+        text: tt("Hızlı aramaya \"wifi kapat\", \"bluetooth aç\", \"mikrofonu sustur\", \"ses 30\", \"parlaklık 40\", \"karanlık mod\", \"kalkan\", \"kilitle\" ya da \"30 dk sonra kapat\" yaz, Enter'a bas. \"kapatmayı iptal et\" zamanlı kapatmayı durdurur."),
+        demo: "searchcmds",
+      },
+      {
+        title: tt("İnternet kesildi kapsülü"),
+        text: tt("Bağlantı kopunca kapalı adada \"Bağlantı yok\" ve geçen süre görünür. İnternet gelince ne kadar kesik kaldığını ve ping'i söyleyen kısa bir kart çıkar."),
+        demo: "netdrop",
+      },
+      {
+        title: tt("Toplantıya Katıl"),
+        text: tt("Takvimdeki etkinlikte Meet, Teams, Zoom ya da Webex bağlantısı varsa hatırlatma kartında ve takvimde \"Katıl\" düğmesi çıkar; basınca toplantı açılır."),
+        demo: "meetjoin",
+      },
+      {
+        title: tt("Sohbetten tarihli hatırlatıcı"),
+        text: tt("Sohbete ya da sesli komuta \"12 Aralık faturayı hatırlat\", \"yarın 9'da sunumu hatırlat\", \"her salı 10:00 ders\" de: Nook hatırlatıcıyı kurar, Hatırlatıcı modülünde görünür."),
+        demo: "aireminder",
+      },
+      {
+        title: tt("Panodan hatırlatıcı"),
+        text: tt("\"Yarın 14:00 dişçi\" gibi tarih ya da saat içeren bir yazı kopyaladığında Pano'daki kartın üstünde zil düğmesi çıkar; basınca hatırlatıcı kurulur."),
+        demo: "clipremind",
+      },
+      {
+        title: tt("Yeni otomasyon tetikleyicileri"),
+        text: tt("Otomasyonlar artık odak başlayınca ya da bitince, takvimdeki bir etkinlik başlayınca ve bugünün yağmur ihtimali seçtiğin yüzdeyi geçince de çalışabilir."),
+        demo: "autotriggers",
+      },
+      {
+        title: tt("Haftanın günlüğü"),
+        text: tt("Nook her pazar akşamı haftanın kısa ve esprili günlüğünü yazar, Studio ana sayfasında okursun. Claude seçtiysen günlüğü ve çevirileri Claude yazar."),
+        demo: "weekdiary",
+      },
+      {
+        title: tt("Pil bakımı"),
+        text: tt("Dizüstünde pil %80'e gelince \"fişi çekebilirsin\", %20'ye inince \"şarja tak\" kartı çıkar; sınırları Ayarlar'dan değiştirebilirsin. İstatistik'te pil sağlığı da görünür."),
+        demo: "batterycare",
+      },
+      {
+        title: tt("Nook Mobil yenilendi"),
+        text: tt("Ana ekranda süzülen Nook, sakin kutucuklar ve canlı rozetler; kapak arka planlı müzik ekranı. Claude izin isteyince telefonda İzin ver / Reddet düğmeli bildirim gelir. PC'den gönderdiğin yazı \"Kopyala\" düğmesiyle düşer, \"Telefonumu bul\" telefonu sessizdeyken bile çaldırır, telefonun pili PC'de görünür. Bildirim çekmecesinde Kilitle, Kalkan, PC'yi aç ve Mikrofon kutucukları; simgeye basılı tutunca Hum, PC'ye yapıştır, Ekran görüntüsü ve PC'yi aç. İstersen PC'de çalan müzik kilit ekranında ve saatinde yönetilir (Bildirimler ekranından açılır)."),
+        demo: "mobile0315",
+      },
+      {
+        title: tt("Hatırlatıcı \"14:30'da\" gibi yazışı anlar"),
+        text: tt("\"yarın 14:30'da toplantı\", \"saat 9'da ilaç\", \"sabah 7'de koşu\", \"akşam 8'de film\" doğru saate kurulur. \"her salı ve perşembe\" iki günü birden alır; \"her salı pazar alışverişi\" gibi başlıktaki gün adları gün sayılmaz. Bugünün tarihini saatsiz yazınca hatırlatma bir sonraki tam saate kurulur."),
+        demo: "remindsuffix",
+      },
+      {
+        title: tt("Hızlı arama: binlikler ve görünür seçim"),
+        text: tt("\"1.500+250\" 1.750 eder; \"1.500 m km\" ve \"10.99 usd\" de doğru okunur. Ondalık işareti arayüz dilinde yazılır. Ok tuşlarıyla seçtiğin satır liste uzasa da görünür kalır; döviz ve çeviri sonuçları sonradan gelince seçim yerinden kaymaz."),
+        demo: "searchfix",
+      },
+      {
+        title: tt("Uykudan sonra sakin bir sabah"),
+        text: tt("Bilgisayar uykudayken vakti geçen zamanlı kapatma, uyanınca yapılmaz. Nook kapalıyken süresi dolan odak turu sayılmaz, kendi kendine dönmez. Oyun ya da sessiz saatler yüzünden çıkamayan göz ve esneme molası, sessizlik bitince bir kez gelir. Uzun aradan dönünce Nook seni yine karşılar."),
+        demo: "aftersleep",
+      },
+      {
+        title: tt("Tam ekranda Esc ve alarm okları"),
+        text: tt("Tam ekran adada Esc önce açık menüyü kapatır ya da yazı alanından çıkar, ada büyük kalır. Alarmın saat ve dakikası ↑↓ ile (Shift ile 5'er) değişir. Ada yenilense de çalan alarm susar, Esc başka programlara geri döner. Adadaki saat dakika başında değişir."),
+        demo: "esckeys",
+      },
+      {
+        title: tt("Claude'u durdurmak"),
+        text: tt("Claude cevap yazarken durdurursan o ana kadar yazılan kısım kalır ve sohbetin devamında hatırlanır."),
+        demo: "chatstop",
+      },
+      {
+        title: tt("Not defterinde Esc yazını silmez"),
+        text: tt("Not defterinde Esc artık yalnızca yazı alanından çıkar. Sayfayı temizlemek için çöp düğmesi ya da Ctrl+Shift+Backspace; temizledikten sonra 5 saniye geri alabilirsin."),
+        demo: "scratchkeys",
+      },
+      {
+        title: tt("Studio ve ada aynı sohbeti paylaşır"),
+        text: tt("Studio'daki sohbet kartından yazdığın soru adanın sohbetine gider; iki pencere aynı konuşmayı gösterir, biri ötekinin yazdıklarını silmez. Birden çok ekranda Alışkanlıklar ve Claude kartı da her adada güncel kalır."),
+        demo: "studiochat",
+      },
+      {
+        title: tt("Sessiz saatlerde kendi istediklerin"),
+        text: tt("Sessiz saatler bildirimleri susturur; ama sesli komutun \"Duydum\" kartı ve sonucu, biten sohbet cevabı, kaçırılan alarm gibi senin başlattığın işlerin kartları yine çıkar."),
+        demo: "quietown",
+      },
+      {
+        title: tt("Takvim ve gece yarısı otomasyonları"),
+        text: tt("Yıllar önce başlamış tekrarlı etkinlikler de takvimde görünür. Abone olduğun takvimlerden biri o an açılamazsa onun etkinlikleri yerinde kalır. 23:59 gibi gece yarısına yakın otomasyonlar her gün çalışır."),
+        demo: "calendarnight",
+      },
+      {
+        title: tt("Hey Nook dururken mikrofon serbest"),
+        text: tt("Oyunda, görüşmede ya da kalkan açıkken \"Hey Nook\" dinlemeyi bıraktığında mikrofonu da kapatır; Windows'taki \"mikrofon kullanılıyor\" simgesi söner. Sesli komutu Claude ile yazıya dökmek için \"Bilgisayarda yazıya dök\" ayarı ya da bir Gemini anahtarı gerektiğini Nook söyler."),
+        demo: "micfree",
+      },
+      {
+        title: tt("Köstebek oyunu"),
+        text: tt("Aynı delikten çıkan yeni köstebek kendi süresi kadar ortada kalır."),
+        demo: "molefix",
+      },
+      {
+        title: tt("Telefondan Claude ve Kısayollar izne bağlı"),
+        text: tt("Telefondan Claude Code'a yazmak, \"her zaman izin ver\" demek ve Kısayolları çalıştırmak için \"Telefondan uzaktan kontrol\" açık olmalı; kapalıysa telefon nasıl açılacağını söyler."),
+        demo: "phoneclaude",
+      },
+      {
+        title: tt("Takvimde okunur gün adları"),
+        text: tt("Takvimin üstünde artık P, S, Ç yerine Pzt, Sal, Çar yazar; hafta sonu sütunları hafif mavi, bugünün sütunu vurgulu."),
+        demo: "calweekdays",
+      },
+      {
+        title: tt("Aramada gruplar ve \"Nook'a sor\""),
+        text: tt("Hızlı arama sonuçları Hesap, Çeviri, Uygulamalar, Argus gibi küçük başlıklar altında durur. Hiçbir şey bulunamazsa uyuyan Nook ve tek bir \"Nook'a sor\" düğmesi çıkar; Enter soruyu sohbete gönderir."),
+        demo: "searchgroups",
+      },
+      {
+        title: tt("Bildirimlerde gün ve saat"),
+        text: tt("Dünkü bildirim \"dün 23:10\", bu haftaki \"Sal 14:02\" diye yazılır. Liste Bugün, Dün, Bu hafta ve Daha önce diye ayrılır; ayraçlar kaydırırken üstte kalır."),
+        demo: "notiftimes",
+      },
+      {
+        title: tt("Alarm çipinde gün"),
+        text: tt("Adadaki alarm çipi bugün değilse günü de söyler: \"Yarın 07:00\", \"Cum 07:00\". Atladığın alarm yanında üstü çizili görünür."),
+        demo: "alarmday",
+      },
+      {
+        title: tt("Kronometre turları ve Pomodoro"),
+        text: tt("Üç ya da daha fazla turda en hızlı tur yeşil, en yavaş tur kırmızı işaretlenir; yeni tur üstten gelir, başlıkta tur sayısı durur. Pomodoro'da turlar küçük haplarla, dördüncü tur (uzun mola) fincanla gösterilir; yanında \"2/4\" yazar."),
+        demo: "focuslaps",
+      },
+      {
+        title: tt("Şarkı sözü kaydırma çubuğu"),
+        text: tt("Sözleri öne ya da geriye almak için çubuk artık sözlerin üstüne gelince açılır ve ne yaptığını söyler; her basışta kısa bir \"kaydırıldı\" yazısı çıkar."),
+        demo: "lyricsbar",
+      },
+      {
+        title: tt("Hatırlatıcıda \"Yarın akşam\""),
+        text: tt("Saat 19:00'u geçince \"Bu akşam\" yerine \"Yarın akşam\" çıkar; seçenekler yerinden kaymaz, Ekle düğmesi hep çalışır."),
+        demo: "remindeve",
+      },
+      {
+        title: tt("Açılır menüler klavyeyle"),
+        text: tt("Ayarlar ve Alışkanlıklar'daki açılır menülerde ↑↓, Home, End ve harfle atlama çalışır; Enter seçer, Esc kapatır ve odak düğmeye döner."),
+        demo: "dropkeys",
+      },
+      {
+        title: tt("Studio: değiştirdiğin ayarlar"),
+        text: tt("Varsayılandan farklı ayarların yanında küçük mor bir nokta durur; üstüne gelince \"Varsayılana dön\" düğmesi çıkar. Kenar çubuğunda her bölümün kaç ayarının değiştiği yazar."),
+        demo: "changedsettings",
+      },
+      {
+        title: tt("Studio: sohbet kartında model ve bağlantı"),
+        text: tt("Ana sayfadaki sohbet kartı modelin okunur adını ve bağlantı durumunu gösterir: yeşil bağlı, sarı deneniyor, kırmızı bağlanamadı (nedeni üstüne gelince). Kart da satırı doldurur."),
+        demo: "chatchip",
+      },
+      {
+        title: tt("Studio: bugün kartlarında yedi gün"),
+        text: tt("Bugün kartlarında değerin altında son yedi günün küçük çubukları var. \"Dünden\" çipi anlamına göre renklenir: su ve bakım artınca yeşil, azalınca kırmızı; ekran süresi tarafsız."),
+        demo: "todayspark",
+      },
+      {
+        title: tt("Studio: hızlı geçiş ve kısayollar"),
+        text: tt("Sayfalar beklemeden, kısa bir geçişle açılır. Başlıkta \"Ayarlar / Bildirimler\" gibi tıklanır bir yol var; Alt+← ve Alt+→ geri ve ileri gider. Ctrl+K ana sayfa aramasına, Ctrl+F ayar aramasına, Ctrl+1…9 kenar çubuğundaki bölümlere götürür; aramada son aramaların durur."),
+        demo: "studiokeys",
+      },
+    ],
+  },
   {
     version: "0.3.14",
     date: tt("19 Kasım 2026"),

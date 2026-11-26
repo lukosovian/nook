@@ -3,8 +3,10 @@
  * son 30 gün ile önümüzdeki 120 gün arasında açılır. Tekrarlayan etkinlikler (RRULE: günlük,
  * haftalık, aylık, yıllık; INTERVAL, COUNT, UNTIL, BYDAY, BYMONTHDAY), atlanan günler (EXDATE)
  * ve tek seferlik değişiklikler (RECURRENCE-ID) desteklenir. Salt okunur: Nook takvime yazmaz.
+ * Konum, adres ya da açıklamadaki Meet / Teams / Zoom / Webex bağlantısı etkinliğe eklenir ("Katıl").
  */
 import { fetchText } from "./bridge";
+import { tt } from "./i18n";
 import { dayKey, type ExtEvent } from "../store/nook";
 
 const PAST = 30 * 86_400_000;
@@ -234,7 +236,11 @@ function expand(start: Stamp, rule: string, exdates: Set<number>, from: number, 
     return at <= to;
   };
 
-  for (let k = 0; k < MAX_STEPS; k++) {
+  // Sayısız (COUNT'suz) eski bir seride baştan saymak pencereye hiç varmayabilir: pencerenin biraz öncesine atla
+  const DAY = 86_400_000;
+  const stepMs = ({ DAILY: DAY, WEEKLY: 7 * DAY, MONTHLY: 31 * DAY, YEARLY: 366 * DAY } as Record<string, number>)[freq];
+  const k0 = count === Infinity && stepMs ? Math.max(0, Math.floor((from - start.at) / (stepMs * interval)) - 1) : 0;
+  for (let k = k0; k < k0 + MAX_STEPS; k++) {
     let cands: number[] = [];
     if (freq === "DAILY") cands = [shift(start, y0, m0, d0 + k * interval)];
     else if (freq === "WEEKLY") {
@@ -271,6 +277,14 @@ function expand(start: Stamp, rule: string, exdates: Set<number>, from: number, 
   return out;
 }
 
+/** Görüntülü toplantı bağlantıları: Google Meet, Microsoft Teams, Zoom, Webex */
+const MEETING = /https?:\/\/(?:meet\.google\.com\/[a-z0-9-]+|teams\.(?:microsoft|live)\.com\/[^\s"'<>\\]+|(?:[\w-]+\.)?zoom\.us\/(?:j|my|w|s)\/[^\s"'<>\\]+|[\w-]+\.webex\.com\/[^\s"'<>\\]+)/i;
+
+/** Metindeki ilk toplantı bağlantısı (sondaki noktalama atılır) */
+export function meetingLink(text: string): string | undefined {
+  return MEETING.exec(text)?.[0].replace(/[).,;:!?\]]+$/, "");
+}
+
 /** Bir .ics metnini pencere içindeki etkinliklere çevirir */
 export function parseIcs(text: string, feed: number, now = Date.now()): ExtEvent[] {
   const from = now - PAST;
@@ -292,10 +306,16 @@ export function parseIcs(text: string, feed: number, now = Date.now()): ExtEvent
     const start = startProp && parseStamp(startProp);
     if (!start) continue;
     const uid = e.get("UID")?.[0]?.value ?? "";
-    const title = unescape(e.get("SUMMARY")?.[0]?.value ?? "") || "(Başlıksız)";
+    const title = unescape(e.get("SUMMARY")?.[0]?.value ?? "") || tt("(Başlıksız)");
     const endProp = e.get("DTEND")?.[0];
     const end = endProp ? parseStamp(endProp)?.at : undefined;
     const dur = end !== undefined ? end - start.at : e.get("DURATION") ? parseDuration(e.get("DURATION")![0].value) : start.allDay ? 86_400_000 : 0;
+    // Önce adres ve konum (asıl toplantı yeri), sonra Google/Outlook'un kendi alanları, en son açıklama
+    const link = meetingLink(
+      ["URL", "LOCATION", "X-GOOGLE-CONFERENCE", "X-MICROSOFT-SKYPETEAMSMEETINGURL", "X-MICROSOFT-ONLINEMEETINGCONFLINK", "DESCRIPTION"]
+        .map((k) => unescape(e.get(k)?.[0]?.value ?? ""))
+        .join(" "),
+    );
     const rule = e.get("RRULE")?.[0]?.value;
     const isOverride = !!e.get("RECURRENCE-ID");
     const ex = new Set<number>([
@@ -313,6 +333,7 @@ export function parseIcs(text: string, feed: number, now = Date.now()): ExtEvent
         start: at,
         end: at + Math.max(0, dur),
         allDay: start.allDay,
+        ...(link ? { link } : {}),
       });
     }
   }
@@ -338,8 +359,10 @@ function unescape(v: string) {
 }
 
 /** Bütün abonelikleri indir; biri hata verirse diğerleri yine gelir */
-export async function syncFeeds(urls: string[]): Promise<{ events: ExtEvent[]; errors: string[] }> {
+export async function syncFeeds(urls: string[]): Promise<{ events: ExtEvent[]; errors: string[]; failed: number[] }> {
   const errors: string[] = [];
+  /** İndirilemeyen aboneliklerin sırası */
+  const failed: number[] = [];
   const lists = await Promise.all(
     urls.map((url, i) =>
       fetchText(url)
@@ -349,9 +372,10 @@ export async function syncFeeds(urls: string[]): Promise<{ events: ExtEvent[]; e
         })
         .catch((e) => {
           errors.push(`${url.slice(0, 40)}…: ${String(e)}`);
+          failed.push(i);
           return [] as ExtEvent[];
         }),
     ),
   );
-  return { events: lists.flat().sort((a, b) => a.start - b.start), errors };
+  return { events: lists.flat().sort((a, b) => a.start - b.start), errors, failed };
 }

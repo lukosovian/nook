@@ -2,6 +2,7 @@ mod alarm;
 mod archive;
 mod argus;
 mod audio;
+mod battery;
 mod brightness;
 mod buddy;
 mod claude;
@@ -21,6 +22,7 @@ mod media;
 mod mixer;
 mod net;
 mod notify;
+mod ocr;
 pub mod outside;
 mod powertimer;
 mod privacy;
@@ -41,6 +43,7 @@ mod wake;
 mod whatsapp;
 mod stt;
 mod window;
+mod winlayout;
 pub mod wol;
 
 use std::sync::Arc;
@@ -89,6 +92,15 @@ pub fn run() {
             if was_forced {
                 focus::release(&shared);
             }
+            // Ana ada yeniden yüklendi (Yenile, WebView çökmesi): eski sayfanın açık bıraktığı alarm sesi,
+            // mikrofon kaydı ve Hum dinlemesi takılı kalmasın
+            if label == window::ISLAND {
+                alarm::reset(app, &shared);
+                hum::hum_watching(false);
+                std::thread::spawn(|| {
+                    let _ = voice::stop();
+                });
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::set_hit_rect,
@@ -122,6 +134,7 @@ pub fn run() {
             disks::disk_eject,
             disks::local_ip,
             disks::speed_test,
+            system::stats_watch,
             quick::quick_input,
             mixer::mixer_output,
             shield::shield_off,
@@ -190,6 +203,10 @@ pub fn run() {
             hum::hum_cancel,
             hum::hum_watching,
             net::online_state,
+            net::net_ping,
+            battery::battery_health,
+            winlayout::layout_capture,
+            winlayout::layout_restore,
             log::log_line,
             log::recent_logs,
             log::log_dir,
@@ -210,6 +227,9 @@ pub fn run() {
             remote::remote_mirror,
             remote::reply_notification,
             remote::phone_call_action,
+            remote::remote_phone,
+            remote::remote_push_clip,
+            remote::remote_find_phone,
             whatsapp::wa_state,
             whatsapp::wa_connect,
             whatsapp::wa_disconnect,

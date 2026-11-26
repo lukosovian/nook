@@ -4,6 +4,7 @@ import {
   AlarmClock,
   AppWindow,
   Bell,
+  BellOff,
   Power,
   ArrowDown,
   BatteryFull,
@@ -376,8 +377,14 @@ const SKY_ICON: Record<Sky, LucideIcon> = {
 function useClock() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const t = window.setInterval(() => setNow(new Date()), 10_000);
-    return () => window.clearInterval(t);
+    // Dakika başında yenilenir: ada görev çubuğundaki saatten geride kalmasın
+    let t = 0;
+    const tick = () => {
+      setNow(new Date());
+      t = window.setTimeout(tick, 60_000 - (Date.now() % 60_000) + 50);
+    };
+    t = window.setTimeout(tick, 60_000 - (Date.now() % 60_000) + 50);
+    return () => window.clearTimeout(t);
   }, []);
   return now;
 }
@@ -459,6 +466,8 @@ function PowerPill() {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     if (!timer) return;
+    // Yeni kurulan sayaç ilk saniye eski saatle görünmesin
+    setNow(Date.now());
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, [timer]);
@@ -480,12 +489,28 @@ function PowerPill() {
   );
 }
 
+/** Alarm çipindeki zaman: bugünse "07:00", yarınsa "Yarın 07:00", bu hafta "Cum 07:00", daha uzaksa "28 Kas 07:00" */
+function alarmWhen(ts: number) {
+  const at = new Date(ts);
+  const time = at.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  const day = new Date(ts).setHours(0, 0, 0, 0);
+  const today = new Date().setHours(0, 0, 0, 0);
+  const days = Math.round((day - today) / 86_400_000);
+  if (days <= 0) return time;
+  if (days === 1) return tt("Yarın {0}", time);
+  if (days < 7) return `${at.toLocaleDateString(locale(), { weekday: "short" }).replace(/\.$/, "")} ${time}`;
+  return `${at.toLocaleDateString(locale(), { day: "numeric", month: "short" })} ${time}`;
+}
+
 /** Kurulu alarm varsa sağ üstte çan ve en yakın alarmın saati; tıklayınca Alarm açılır */
 function AlarmBell() {
   const next = useNook((s) => s.alarms.filter((a) => a.enabled && a.next).sort((a, b) => a.next! - b.next!)[0]);
+  // Sıradaki alarmdan önce atlanan bir çalış varsa yanında üstü çizili, soluk çan
+  const skipped = useNook((s) => s.alarms.filter((a) => a.enabled && a.skipped && a.skipped > Date.now()).sort((a, b) => a.skipped! - b.skipped!)[0]);
   if (!next) return null;
-  const at = new Date(next.next!);
+  const showSkip = skipped && skipped.skipped! < next.next!;
   return (
+    <>
     <motion.button
       onClick={() => useNook.getState().setTab("alarm")}
       title={`${next.label || tt("Alarm")} · ${untilText(next.next! - Date.now())}`}
@@ -503,8 +528,20 @@ function AlarmBell() {
       >
         <Bell size={10.5} strokeWidth={2.6} fill="currentColor" />
       </motion.span>
-      {at.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })}
+      {alarmWhen(next.next!)}
     </motion.button>
+    {showSkip && (
+      <button
+        onClick={() => useNook.getState().setTab("alarm")}
+        title={tt("{0} · atlandı", skipped.label || tt("Alarm"))}
+        className="flex items-center gap-1 rounded-full border px-2 py-[2px] font-semibold opacity-50"
+        style={{ color: tintText(ACCENT.yellow), background: tintBg(ACCENT.yellow, 8), borderColor: tintBg(ACCENT.yellow, 22) }}
+      >
+        <BellOff size={10.5} strokeWidth={2.6} />
+        <span className="line-through">{alarmWhen(skipped.skipped!)}</span>
+      </button>
+    )}
+    </>
   );
 }
 

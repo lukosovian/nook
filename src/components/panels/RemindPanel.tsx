@@ -24,8 +24,14 @@ const WHEN: When[] = [
   { id: "30", label: tt("30 dk"), at: () => Date.now() + 30 * 60_000 },
   { id: "60", label: tt("1 saat"), at: () => Date.now() + 60 * 60_000 },
   { id: "180", label: tt("3 saat"), at: () => Date.now() + 180 * 60_000 },
-  // 19:00'dan sonra seçenek kaybolur (akşam 20:00'ye bir saatten az kalınca)
-  { id: "eve", label: tt("Bu akşam"), at: () => (new Date().getHours() < 19 ? at(0, 20) : null) },
+  // 19:00'dan sonra (akşam 20:00'ye bir saatten az kalınca) "Yarın akşam" olur: ızgarada delik kalmaz
+  {
+    id: "eve",
+    get label() {
+      return new Date().getHours() < 19 ? tt("Bu akşam") : tt("Yarın akşam");
+    },
+    at: () => at(new Date().getHours() < 19 ? 0 : 1, 20),
+  },
   // Gece 05:00'ten önce "yarın sabah" uyanınca gelen sabahtır (aynı takvim günü)
   { id: "tom", label: tt("Yarın sabah"), at: () => tomorrowMorning() },
 ];
@@ -74,7 +80,8 @@ export function RemindPanel() {
       if (t <= Date.now()) t = at(1, +m[1], +m[2]);
       return t;
     }
-    return options.find((w) => w.id === pick)?.at() ?? null;
+    // Seçilen seçenek artık yoksa Ekle sessizce kapanmasın: ilk seçeneğe düş
+    return (options.find((w) => w.id === pick) ?? options[0])?.at() ?? null;
   };
   const target = chosen();
 
@@ -151,7 +158,7 @@ export function RemindPanel() {
         </div>
         <div className="grid grid-cols-3 gap-1">
           {options.map((w) => {
-            const on = !parsed && pick === w.id;
+            const on = !parsed && (pick === w.id || (w === options[0] && pick !== "custom" && !options.some((o) => o.id === pick)));
             return (
               <button
                 key={w.id}

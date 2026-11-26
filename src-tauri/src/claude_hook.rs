@@ -139,18 +139,68 @@ fn talk(line: &str, waits: bool) -> Option<String> {
     (!answer.is_empty()).then_some(answer)
 }
 
-/// Pipe'ı açar. Yalnızca "meşgul" hatasında kısa süre yeniden dener; pipe yoksa Nook kapalıdır.
+/// Pipe'ı açar. "Meşgul" hatasında kısa süre yeniden dener; pipe hiç yoksa yalnızca bir an
+/// (sunucu örnek değiştirirken) yeniden bakar, sonra Nook kapalı sayılır.
 fn connect() -> Option<std::fs::File> {
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
     const ERROR_PIPE_BUSY: i32 = 231;
     let name = pipe_name();
-    let deadline = Instant::now() + CONNECT_BUDGET;
+    let start = Instant::now();
+    let deadline = start + CONNECT_BUDGET;
     loop {
         match std::fs::OpenOptions::new().read(true).write(true).open(&name) {
-            Ok(f) => return Some(f),
+            Ok(f) => return same_user(&f).then_some(f),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
+            Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) && start.elapsed() < Duration::from_millis(40) => std::thread::sleep(Duration::from_millis(5)),
             Err(_) => return None,
         }
     }
+}
+
+/// Pipe'ın sunucusu bu Windows hesabının süreci mi? Başka bir hesap adı kapmışsa izin kararı ona gitmesin.
+#[cfg(windows)]
+fn same_user(pipe: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{EqualSid, GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    /// Sürecin token'ındaki kullanıcı bilgisi (SID'i içeren tampon)
+    unsafe fn token_user(process: HANDLE) -> Option<Vec<u64>> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+        let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+        let ok = len > 0 && GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) != 0;
+        CloseHandle(token);
+        ok.then_some(buf)
+    }
+
+    unsafe {
+        let mut pid = 0u32;
+        if GetNamedPipeServerProcessId(pipe.as_raw_handle() as HANDLE, &mut pid) == 0 || pid == 0 {
+            return false;
+        }
+        let server = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if server.is_null() {
+            return false;
+        }
+        let theirs = token_user(server);
+        CloseHandle(server);
+        let (Some(theirs), Some(mine)) = (theirs, token_user(GetCurrentProcess())) else { return false };
+        let theirs = &*(theirs.as_ptr() as *const TOKEN_USER);
+        let mine = &*(mine.as_ptr() as *const TOKEN_USER);
+        EqualSid(theirs.User.Sid, mine.User.Sid) != 0
+    }
+}
+
+#[cfg(not(windows))]
+fn same_user(_: &std::fs::File) -> bool {
+    true
 }
 
 /// Adanın cevabı → Claude Code'un PermissionRequest çıktısı. Tanınmayan her şey: hiçbir şey yazma.

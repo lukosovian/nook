@@ -64,6 +64,9 @@ class WaterReceiver : BroadcastReceiver() {
         /** Bildirim açıkken PC'de cevaplandı mı diye bu aralıkla bakılır */
         private const val RECHECK_MS = 2 * MIN
         private const val SNOOZE_MS = 15 * MIN
+        /** PC'nin sessiz saatleri bilinmiyorsa */
+        private const val QUIET_FROM = "23:00"
+        private const val QUIET_TO = "08:00"
 
         /** Uygulama açılınca / ayar değişince: hemen bir denetim */
         fun kick(ctx: Context) = schedule(ctx, System.currentTimeMillis() + 3000)
@@ -100,6 +103,10 @@ class WaterReceiver : BroadcastReceiver() {
                 val every = pc.optInt("every", 0)
                 val last = maxOf(pc.optLong("last", 0), p.getLong("waterLast", 0))
                 p.edit().putInt("waterEvery", every).putLong("waterLast", last).apply()
+                // PC'nin sessiz saatleri (eski PC sürümleri göndermez)
+                pc.optJSONObject("quiet")?.let { q ->
+                    p.edit().putBoolean("waterQuietOn", q.optBoolean("on", false)).putString("waterQuietFrom", q.optString("from", QUIET_FROM)).putString("waterQuietTo", q.optString("to", QUIET_TO)).apply()
+                }
                 if (every <= 0) {
                     hide(ctx)
                     cancelAlarm(ctx)
@@ -120,6 +127,12 @@ class WaterReceiver : BroadcastReceiver() {
             // PC kapalı ya da kullanıcı başında değil: telefonun kendi sayacı
             val every = p.getInt("waterEvery", 0)
             if (every <= 0) return
+            // Gece (sessiz saatler) telefon kendiliğinden hatırlatmaz; aralık bitince yeniden bakılır
+            quietEnd(ctx, now)?.let { end ->
+                hide(ctx)
+                schedule(ctx, end)
+                return
+            }
             val dueAt = p.getLong("waterLast", now) + every * MIN
             if (now >= dueAt) {
                 show(ctx, own = true)
@@ -128,6 +141,28 @@ class WaterReceiver : BroadcastReceiver() {
             } else {
                 schedule(ctx, dueAt)
             }
+        }
+
+        /**
+         * Sessiz saatlerin içindeysek bittiği an, değilse null. PC'de sessiz saatler açıksa onun aralığı; kapalıysa
+         * ya da bilinmiyorsa 23:00–08:00 (telefonun kendi hatırlatması gece çalmasın)
+         */
+        private fun quietEnd(ctx: Context, now: Long): Long? {
+            val p = prefs(ctx)
+            val on = p.getBoolean("waterQuietOn", false)
+            fun min(t: String?): Int? = t?.takeIf { it.length >= 5 }?.let { s -> s.substring(0, 2).toIntOrNull()?.let { h -> s.substring(3, 5).toIntOrNull()?.let { m -> h * 60 + m } } }
+            val from = (if (on) min(p.getString("waterQuietFrom", null)) else null) ?: min(QUIET_FROM)!!
+            val to = (if (on) min(p.getString("waterQuietTo", null)) else null) ?: min(QUIET_TO)!!
+            if (from == to) return null
+            val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
+            val cur = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+            val inside = if (from < to) cur in from until to else cur >= from || cur < to
+            if (!inside) return null
+            // Bitiş bugün mü yarın mı
+            val left = ((to - cur) + 24 * 60) % (24 * 60)
+            cal.set(java.util.Calendar.SECOND, 0)
+            cal.set(java.util.Calendar.MILLISECOND, 0)
+            return cal.timeInMillis + left * MIN
         }
 
         private fun answer(ctx: Context, op: String) {

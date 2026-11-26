@@ -41,7 +41,6 @@ export function HomePage() {
   const days = useNook((s) => s.days);
   const week = lastWeek(days);
   const today = week[6].stats;
-  const yesterday = week[5].stats;
   const g = weekGrade(days);
   const note = latestNote();
   const deck = useDeck();
@@ -100,10 +99,10 @@ export function HomePage() {
 
       {/* Bugün, düne göre */}
       <div className="mb-4 grid grid-cols-4 gap-3">
-        <TodayStat icon={Monitor} color={ACCENT.purple} label={tt("Bugün bilgisayarda")} value={hm(today.active)} now={today.active} prev={yesterday.active} delay={0.04} />
-        <TodayStat icon={HeartHandshake} color={ACCENT.red} label={tt("Nook'la ilgilenme")} value={tt("{0} kez", today.care)} now={today.care} prev={yesterday.care} unit="times" delay={0.07} />
-        <TodayStat icon={Music} color={ACCENT.pink} label={tt("Müzik")} value={hm(today.music)} now={today.music} prev={yesterday.music} delay={0.1} />
-        <TodayStat icon={Droplet} color={ACCENT.blue} label={tt("Su")} value={tt("{0} bardak", today.water)} now={today.water} prev={yesterday.water} unit="glass" delay={0.13} />
+        <TodayStat icon={Monitor} color={ACCENT.purple} label={tt("Bugün bilgisayarda")} value={hm(today.active)} series={week.map((d) => d.stats.active)} delay={0.04} />
+        <TodayStat icon={HeartHandshake} color={ACCENT.red} label={tt("Nook'la ilgilenme")} value={tt("{0} kez", today.care)} series={week.map((d) => d.stats.care)} unit="times" good delay={0.07} />
+        <TodayStat icon={Music} color={ACCENT.pink} label={tt("Müzik")} value={hm(today.music)} series={week.map((d) => d.stats.music)} delay={0.1} />
+        <TodayStat icon={Droplet} color={ACCENT.blue} label={tt("Su")} value={tt("{0} bardak", today.water)} series={week.map((d) => d.stats.water)} unit="glass" good delay={0.13} />
       </div>
 
       {/* Sohbet (adaya geçmeden) ve Nook'un günlüğü */}
@@ -239,9 +238,16 @@ function WeekCard({ week }: { week: ReturnType<typeof lastWeek> }) {
   );
 }
 
-/** Bugünün sayısı ve düne göre farkı */
-function TodayStat({ icon: Icon, color, label, value, sub, now, prev, unit, delay }: { icon: LucideIcon; color: string; label: string; value: string; sub?: string; now: number; prev: number; unit?: "glass" | "times"; delay: number }) {
+/**
+ * Bugünün sayısı, düne göre farkı ve son 7 günün küçük çubukları. `good`: artması iyi (su, ilgilenme): artış
+ * yeşil, düşüş kırmızımsı; değilse (ekran süresi, müzik) fark iki yönde de nötr gri.
+ */
+function TodayStat({ icon: Icon, color, label, value, sub, series, unit, good, delay }: { icon: LucideIcon; color: string; label: string; value: string; sub?: string; series: number[]; unit?: "glass" | "times"; good?: boolean; delay: number }) {
+  const now = series[6];
+  const prev = series[5];
   const diff = now - prev;
+  const tone = good ? (diff > 0 ? ACCENT.green : ACCENT.red) : null;
+  const max = Math.max(1, ...series);
   const diffText = diff === 0 ? null : unit === "glass" ? tt("{0} bardak", Math.abs(diff)) : unit === "times" ? tt("{0} kez", Math.abs(diff)) : hm(Math.abs(diff));
   return (
     <motion.div
@@ -257,13 +263,19 @@ function TodayStat({ icon: Icon, color, label, value, sub, now, prev, unit, dela
           <Icon size={17} strokeWidth={2.3} />
         </span>
         {diffText && (
-          <span className="rounded-full px-2 py-[2px] text-[10.5px] font-semibold" style={diff > 0 ? { background: tintBg(ACCENT.green, 16), color: tintText(ACCENT.green) } : { background: "rgb(255 255 255 / 0.05)", color: "var(--color-label-3)" }}>
+          <span className="rounded-full px-2 py-[2px] text-[10.5px] font-semibold" style={tone ? { background: tintBg(tone, 16), color: tintText(tone) } : { background: "rgb(255 255 255 / 0.06)", color: "var(--color-label-2)" }}>
             {diff > 0 ? "↑" : "↓"} {diffText}
           </span>
         )}
       </div>
       <p className="mt-3 text-[12px] font-medium text-label-3">{label}</p>
       <p className="font-round text-[26px] font-extrabold leading-tight tabular-nums text-label">{value}</p>
+      {/* Son 7 gün, bugün renkli */}
+      <div className="my-1.5 flex h-[16px] items-end gap-[3px]" title={tt("son 7 gün")}>
+        {series.map((v, i) => (
+          <span key={i} className="w-[6px] rounded-[2px]" style={{ height: `${Math.max(12, (v / max) * 100)}%`, background: i === 6 ? color : v ? "rgb(255 255 255 / 0.2)" : "rgb(255 255 255 / 0.08)" }} />
+        ))}
+      </div>
       <p className="truncate text-[11px] text-label-3">{sub ?? (diffText ? (diff > 0 ? tt("dünden fazla") : tt("dünden az")) : tt("dünle aynı"))}</p>
     </motion.div>
   );

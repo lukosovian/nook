@@ -114,10 +114,9 @@ mod server {
 
     pub fn run(app: AppHandle) {
         let name: Vec<u16> = crate::claude_hook::pipe_name().encode_utf16().chain(std::iter::once(0)).collect();
-        let mut first = true;
-        loop {
+        let open = |first: bool| {
             let flags = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
-            let h = unsafe {
+            unsafe {
                 CreateNamedPipeW(
                     name.as_ptr(),
                     flags,
@@ -128,15 +127,25 @@ mod server {
                     0,
                     std::ptr::null(),
                 )
-            };
-            if h == INVALID_HANDLE_VALUE {
-                // Başka bir süreç adı kapmış ya da geçici hata: bekle, yeniden dene
-                crate::log::write("warn", &format!("claude: pipe açılamadı ({})", unsafe { GetLastError() }));
-                std::thread::sleep(Duration::from_secs(10));
-                continue;
             }
-            first = false;
+        };
+        let mut first = true;
+        let mut pending = INVALID_HANDLE_VALUE;
+        loop {
+            if pending == INVALID_HANDLE_VALUE {
+                pending = open(first);
+                if pending == INVALID_HANDLE_VALUE {
+                    // Başka bir süreç adı kapmış ya da geçici hata: bekle, yeniden dene
+                    crate::log::write("warn", &format!("claude: pipe açılamadı ({})", unsafe { GetLastError() }));
+                    std::thread::sleep(Duration::from_secs(10));
+                    continue;
+                }
+                first = false;
+            }
+            let h = pending;
             let ok = unsafe { ConnectNamedPipe(h, std::ptr::null_mut()) } != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+            // Bağlanan istemciyi devretmeden önce yedek örnek dinlemede olsun: arada gelen köprü "Nook kapalı" sanmasın
+            pending = open(false);
             if !ok {
                 unsafe { CloseHandle(h) };
                 continue;

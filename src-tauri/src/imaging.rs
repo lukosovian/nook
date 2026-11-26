@@ -30,8 +30,11 @@ pub fn encode_jpeg(w: u16, h: u16, rgb: &[u8], quality: u8) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Aynı ikon tekrar tekrar çıkarılmasın (bildirimler, kısayol listesi).
-static ICONS: Mutex<Option<HashMap<(String, u32), Option<String>>>> = Mutex::new(None);
+/// Aynı ikon tekrar tekrar çıkarılmasın (bildirimler, kısayol listesi). Değer: ikon ve son kullanım sırası.
+static ICONS: Mutex<Option<HashMap<(String, u32), (Option<String>, u64)>>> = Mutex::new(None);
+/// Önbellekte en fazla bu kadar ikon; dolunca en uzun süredir kullanılmayan çıkar
+const ICONS_MAX: usize = 256;
+static ICONS_USE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 /// Dosyanın, klasörün, .lnk kısayolunun ya da `shell:AppsFolder\<AUMID>` uygulamasının ikonu.
@@ -42,11 +45,20 @@ pub async fn file_icon(path: String, size: Option<u32>) -> Option<String> {
 
 pub fn icon(path: &str, size: u32) -> Option<String> {
     let key = (path.to_owned(), size);
-    if let Some(hit) = ICONS.lock().unwrap().get_or_insert_with(HashMap::new).get(&key) {
-        return hit.clone();
+    let tick = || ICONS_USE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Some(hit) = ICONS.lock().unwrap().get_or_insert_with(HashMap::new).get_mut(&key) {
+        hit.1 = tick();
+        return hit.0.clone();
     }
     let made = imp::icon_rgba(path, size).and_then(|(w, h, rgba)| encode_png(w, h, &rgba)).map(|png| data_url("image/png", &png));
-    ICONS.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, made.clone());
+    let mut cache = ICONS.lock().unwrap();
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if cache.len() >= ICONS_MAX {
+        if let Some(old) = cache.iter().min_by_key(|(_, v)| v.1).map(|(k, _)| k.clone()) {
+            cache.remove(&old);
+        }
+    }
+    cache.insert(key, (made.clone(), tick()));
     made
 }
 

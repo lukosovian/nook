@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { useScrollMemory } from "../../hooks/useScrollMemory";
 import { AnimatePresence, motion } from "motion/react";
-import { BookmarkPlus, Check, Copy, Languages, Pencil, Pin, Pipette, Plus, Search, X } from "lucide-react";
+import { BellPlus, BookmarkPlus, Check, Copy, Languages, Pencil, Pin, Pipette, Plus, Search, Smartphone, X } from "lucide-react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { playAntic } from "../../hooks/useAntics";
-import { clipboardWriteFiles, clipboardWriteImage, copyText, inTauri, setInteractive } from "../../lib/bridge";
+import { clipboardWriteFiles, clipboardWriteImage, copyText, inTauri, remotePushClip, setInteractive } from "../../lib/bridge";
+import { usePhoneLink } from "../../hooks/usePhoneLink";
 import { spring } from "../../lib/motion";
 import { useNook, type ClipItem, type Settings, type Snippet } from "../../store/nook";
 import { ACCENT, EmptyState, Segmented, TextButton, tintBg, tintText } from "../ui/primitives";
 import { removeWithUndo } from "../../lib/undo";
-import { tt } from "../../lib/i18n";
+import { lang, tt } from "../../lib/i18n";
+import { parseRemind } from "../../lib/remind";
+import { addReminder, remindLabel } from "../../lib/aiTools";
 import { fold } from "../../lib/search";
 import { translateToUser } from "../../lib/assist";
 
@@ -77,6 +80,22 @@ export function ClipboardPanel() {
     else await copyText(translation && c.translation ? c.translation : c.color ? formatColor(c.color, fmt, noHash) : c.text);
     flash(translation ? `${c.id}-tr` : c.id);
   };
+  // Nook Mobil bağlı ve güncelse metin kayıtları telefona da gönderilebilir (Ayarlar › Telefon)
+  const phoneOn = useNook((s) => s.settings.phoneClipSend !== false);
+  const phone = usePhoneLink();
+  const toPhone = phoneOn && phone?.can.includes("clip") ? (c: ClipItem) => void remotePushClip(c.text).then(() => flash(`${c.id}-ph`), () => {}) : undefined;
+
+  // Tarih/saat içeren kısa metinde "Hatırlatıcı kur" (Ayarlar › Modüller)
+  const remindOn = useNook((s) => s.settings.clipRemind !== false);
+  const toRemind = remindOn
+    ? (c: ClipItem) => {
+        const p = clipWhen(c);
+        if (!p) return;
+        addReminder(p.title || c.text.trim().slice(0, 60), p.at, p.days);
+        flash(`${c.id}-rm`);
+        playAntic("hop");
+      }
+    : undefined;
 
   const q = fold(query.trim());
   const match = (c: ClipItem) => !q || [c.text, c.translation, c.app].some((x) => x && fold(x).includes(q));
@@ -214,6 +233,8 @@ export function ClipboardPanel() {
                     clip={c}
                     copied={copied}
                     onCopy={copy}
+                    onPhone={toPhone}
+                    onRemind={toRemind}
                     onEdit={() => setEditing(c.id)}
                     onSnippet={() => {
                       show("snippets");
@@ -246,13 +267,21 @@ function clipType(c: ClipItem): { id: ClipKind; label: string; color: string; mo
 }
 
 /** Pano kartı: tür rozeti, iki satırlık içerik (görselde önizleme), geldiği uygulama; sağ üstte sabitle/düzenle/parçacık yap/sil */
-function ClipCard({ clip: c, copied, onCopy, onEdit, onSnippet }: { clip: ClipItem; copied: string | null; onCopy: (c: ClipItem, tr?: boolean) => void; onEdit: () => void; onSnippet: () => void }) {
+/** Kopyadaki zaman: yalnızca kısa düz metinde ve gelecekteyse */
+function clipWhen(c: ClipItem) {
+  if ((c.kind ?? "text") !== "text" || c.text.length > 160) return null;
+  const p = parseRemind(c.text.replace(/\s+/g, " ").trim(), Date.now(), lang);
+  return p && p.at > Date.now() ? p : null;
+}
+
+function ClipCard({ clip: c, copied, onCopy, onPhone, onRemind, onEdit, onSnippet }: { clip: ClipItem; copied: string | null; onCopy: (c: ClipItem, tr?: boolean) => void; onPhone?: (c: ClipItem) => void; onRemind?: (c: ClipItem) => void; onEdit: () => void; onSnippet: () => void }) {
   const { pinClip } = useNook.getState();
   const kind = c.kind ?? "text";
   const type = clipType(c);
   const tip = c.app ? `${kind === "files" ? (c.paths ?? []).join("\n") : c.text}\n— ${c.app}` : kind === "files" ? (c.paths ?? []).join("\n") : c.text;
   const done = copied === c.id;
   const image = kind === "image" && c.path && inTauri;
+  const when = onRemind ? clipWhen(c) : null;
   return (
     <motion.div
       layout
@@ -300,6 +329,16 @@ function ClipCard({ clip: c, copied, onCopy, onEdit, onSnippet }: { clip: ClipIt
         {kind === "text" && (
           <RowAction label={tt("Parçacık yap")} onClick={onSnippet}>
             <BookmarkPlus size={10.5} strokeWidth={2.4} />
+          </RowAction>
+        )}
+        {onPhone && kind === "text" && (
+          <RowAction label={copied === `${c.id}-ph` ? tt("Telefona gitti") : tt("Telefona gönder")} onClick={() => onPhone(c)} color={copied === `${c.id}-ph` ? ACCENT.green : undefined}>
+            {copied === `${c.id}-ph` ? <Check size={10.5} strokeWidth={3} /> : <Smartphone size={10.5} strokeWidth={2.4} />}
+          </RowAction>
+        )}
+        {onRemind && when && (
+          <RowAction label={copied === `${c.id}-rm` ? tt("Hatırlatıcı kuruldu") : tt("Hatırlatıcı kur · {0}", remindLabel(when.at, when.days))} onClick={() => onRemind(c)} color={copied === `${c.id}-rm` ? ACCENT.green : undefined}>
+            {copied === `${c.id}-rm` ? <Check size={10.5} strokeWidth={3} /> : <BellPlus size={10.5} strokeWidth={2.4} />}
           </RowAction>
         )}
         <RowAction label={tt("Sil")} onClick={() => dropClips((x) => x.id === c.id, tt("Kayıt silindi"))}>

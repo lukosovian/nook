@@ -3,12 +3,14 @@
  * ulaşılınca sırayla gönderilir. Not çakışırsa (PC'de de aynı not değiştiyse) hiçbir şey ezilmez:
  * telefondaki hâli "(telefon)" adlı yeni bir not olarak eklenir.
  */
-import { cache, cached, getNotes, humRecognize, noteOp, PcError, sendToPcClipboard, type HumTrack, type NoteOp, type Pairing, type PcPad } from "./pc";
+import { cache, cached, drinkWater, getNotes, humRecognize, noteOp, PcError, sendToPcClipboard, type HumTrack, type NoteOp, type Pairing, type PcPad } from "./pc";
 
 export type Pending =
   | { kind: "note"; op: NoteOp; base?: string; at: number }
   | { kind: "clip"; text: string; at: number }
-  | { kind: "hum"; pcm: string; at: number };
+  | { kind: "hum"; pcm: string; at: number }
+  /** Ana ekrandan "+1 İçtim" (PC kapalıyken) */
+  | { kind: "water"; at: number };
 
 const KEY = "nook.outbox";
 /** Hum kaydı büyük (~400 KB): en çok bu kadar bekler */
@@ -136,6 +138,10 @@ async function run(p: Pairing): Promise<FlushResult> {
     const item = list[0];
     try {
       if (item.kind === "clip") await sendToPcClipboard(p, item.text);
+      // Başka bir günün bardağı bugünün sayısına eklenmesin
+      else if (item.kind === "water") {
+        if (new Date(item.at).toDateString() === new Date().toDateString()) await drinkWater(p);
+      }
       else if (item.kind === "hum") {
         const bytes = Uint8Array.from(atob(item.pcm), (c) => c.charCodeAt(0));
         const r = await humRecognize(p, new Int16Array(bytes.buffer), Date.now() - item.at);
@@ -147,7 +153,8 @@ async function run(p: Pairing): Promise<FlushResult> {
       out.sent++;
     } catch (e) {
       // Ulaşılamıyorsa sonra; PC reddettiyse (ör. silinmiş not) bu kayıttan vazgeç
-      if (e instanceof PcError && e.kind === "offline") break;
+      // PC meşgul ya da henüz hazır değil (5xx), saat farkı ya da eşleşme sorunu: kayıt kalsın, sonra yeniden
+      if (e instanceof PcError && (e.kind !== "server" || (e.status ?? 0) >= 500)) break;
       // Hum kaydı kolay kolay atılmaz: PC'deki Nook hazır olunca yeniden denenir
       if (item.kind === "hum" && Date.now() - item.at < HUM_KEEP_MS) break;
     }

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { AppWindow, ArrowRight, Play, Zap } from "lucide-react";
 import { DECK_ICONS } from "@nook/lib/deckIcons";
-import { cached, getDeck, runPcAuto, runPcKey, setPcAuto, type Pairing, type PcAuto, type PcDeck, type PcKey } from "../lib/pc";
+import { cached, getDeck, runPcAuto, runPcKey, setPcAuto, type Pairing, type PcAuto, type PcDeck, type PcKey, type Status } from "../lib/pc";
 import { errText, tintBg, tintText, TopBar, useBackButton, useToast } from "../ui";
 import type { Conn } from "../App";
 
@@ -33,7 +33,7 @@ export function useDeck(pairing: Pairing, online: boolean) {
  * (dokunup istediğin zaman çalıştır ya da sağdaki anahtarla otomatik tetiklenmesini aç/kapa).
  * Tuşlar ve otomasyonlar PC'de, Nook Studio › Kısayollar'da kurulur.
  */
-export function KeysScreen({ pairing, conn, onBack }: { pairing: Pairing; conn: Conn; onBack: () => void }) {
+export function KeysScreen({ pairing, status, conn, onBack }: { pairing: Pairing; status: Status | null; conn: Conn; onBack: () => void }) {
   useBackButton(onBack);
   const online = conn === "online";
   const [toast, say] = useToast();
@@ -65,6 +65,11 @@ export function KeysScreen({ pairing, conn, onBack }: { pairing: Pairing; conn: 
     <div className="safe flex min-h-screen flex-col gap-4 px-4 pb-6">
       <TopBar title="Kısayollar" nook="apps" onBack={() => history.back()} />
       <p className="-mt-1 px-1 text-[13px] leading-snug text-label-3">Dokun, PC'de çalışsın. Tuşları ve otomasyonları PC'de Nook Studio › Kısayollar'dan kurarsın.</p>
+      {online && status?.control === false && (
+        <p className="rounded-3xl bg-card p-4 text-[13.5px] leading-snug text-label-2">
+          Kısayolları telefondan çalıştırmak için PC'de Nook Studio › Ayarlar › Telefon › “Telefondan uzaktan kontrol”ü aç.
+        </p>
+      )}
 
       {deck && !deck.keys.length && <p className="px-1 text-[14px] text-label-2">PC'de hiç tuş yok.</p>}
       <section className="grid grid-cols-3 gap-2.5">

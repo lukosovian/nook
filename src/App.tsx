@@ -54,6 +54,7 @@ import {
   useIslandPosFeed,
   useSettingsSync,
   useShelfFeed,
+  useOcrFeed,
   useLiveFeed,
   useShelfRevalidation,
   useStatsFeed,
@@ -62,6 +63,7 @@ import {
 import { usePhoneSync } from "./hooks/usePhoneSync";
 import { useDiary } from "./lib/diary";
 import { useAutomations } from "./lib/automations";
+import { useBatteryCare } from "./lib/batteryCare";
 import { FREEZE_EVENT } from "./lib/log";
 import { useNook } from "./store/nook";
 import { tt } from "./lib/i18n";
@@ -107,6 +109,7 @@ export default function App() {
   useHum();
   useShelfRevalidation();
   useShelfFeed();
+  useOcrFeed();
   useLiveFeed();
   useCalendarFeed();
   useExtReminders();
@@ -118,6 +121,7 @@ export default function App() {
   useVoiceFeed();
   useAskScreenFeed();
   useOnlineFeed();
+  useBatteryCare();
   useGameFeed();
   usePlayOffers();
   useDailySummaryOpen();

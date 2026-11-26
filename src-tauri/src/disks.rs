@@ -37,8 +37,9 @@ pub async fn system_disks() -> Vec<Volume> {
 
 #[tauri::command]
 pub async fn disk_health() -> Vec<PhysicalDisk> {
+    // WMI sorgusu saniyeler sürebilir: async iş parçacığını tutmasın
     #[cfg(windows)]
-    return imp::health();
+    return tauri::async_runtime::spawn_blocking(imp::health).await.unwrap_or_default();
     #[cfg(not(windows))]
     Vec::new()
 }
@@ -66,6 +67,10 @@ pub fn local_ip() -> Option<String> {
 /// İndirme hızı (Mbit/s): Cloudflare'in hız testi sunucusundan ~25 MB, en fazla 12 sn
 #[tauri::command]
 pub async fn speed_test() -> Result<f64, String> {
+    tauri::async_runtime::spawn_blocking(speed_test_now).await.map_err(|e| e.to_string())?
+}
+
+fn speed_test_now() -> Result<f64, String> {
     use std::io::Read;
     use std::time::{Duration, Instant};
     let res = ureq::get("https://speed.cloudflare.com/__down?bytes=25000000")

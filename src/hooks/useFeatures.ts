@@ -28,7 +28,7 @@ import { appsCached } from "../lib/bridge";
 import { playSfx } from "../lib/sfx";
 import { dayCloseDue, openBrief, openDayClose } from "../lib/brief";
 import { notesDue, openNotes } from "../lib/notes";
-import { nextPhase, remaining } from "../lib/focus";
+import { nextPhase, remaining, stopFocus } from "../lib/focus";
 import { dayKey, isQuiet, isSleeping, useNook } from "../store/nook";
 import { islandModeOf } from "./useIslandMode";
 import { playAntic } from "./useAntics";
@@ -36,6 +36,7 @@ import { tt } from "../lib/i18n";
 import { logDiaryMinute } from "../lib/diary";
 import { isWhatsAppNotif, useWhatsApp } from "../lib/whatsapp";
 import { habitOn, useHabits } from "../lib/habits";
+import { noteOnline } from "../lib/netDrop";
 
 /** Odak sayacı: faz bitince sıradakine geçer. */
 export function useFocusTimer() {
@@ -43,7 +44,11 @@ export function useFocusTimer() {
     if (!isPrimary) return;
     const t = window.setInterval(() => {
       const f = useNook.getState().focus;
-      if (f && f.endsAt !== null && remaining(f) <= 0) nextPhase();
+      if (!f || f.endsAt === null) return;
+      const left = remaining(f);
+      // Faz Nook kapalıyken ya da bilgisayar uykudayken çoktan bitti: tur sayılmasın, kendi kendine dönüp durmasın
+      if (left < -120_000) stopFocus();
+      else if (left <= 0) nextPhase();
     }, 500);
     return () => window.clearInterval(t);
   }, []);
@@ -202,9 +207,10 @@ export function useDayTracker() {
       // Alışkanlıklar modülü, Ayarlar, Odak ve tanıtım hep aynı ayarları değiştirir.
       // Göz Dinlendirme Hatırlatması (20-20-20 Kuralı)
       if (s.settings.eyeBreak) {
+        // Sessizken (oyun, sessiz saatler, mola) atılmaz: sessizlik bitince bir kez gelir
         if (eyeMinutes >= 20) {
-          eyeMinutes = 0;
           if (!quiet && !shown) {
+            eyeMinutes = 0;
             shown = true;
             s.setReminder({ kind: "eye", phase: "due" });
             playAntic("wink");
@@ -217,8 +223,8 @@ export function useDayTracker() {
       // Duruş & Esneme Hatırlatması (90 dakikada bir)
       if (s.settings.stretchBreak !== false) {
         if (stretchMinutes >= 90 && !shown) {
-          stretchMinutes = 0;
           if (!quiet) {
+            stretchMinutes = 0;
             shown = true;
             s.setReminder({ kind: "stretch", phase: "due" });
             playAntic("stretch");
@@ -358,13 +364,13 @@ export async function handleVoiceAudio(audio: string | null) {
     const text = stripWake(await transcribe(audio));
     note(`sesli komut: yazıya dökme ${Math.round(performance.now() - t0)} ms → "${text}"`);
     if (!text) {
-      s.pushToast({ kind: "chat", title: tt("Anlayamadım"), detail: tt("Bir daha söyler misin?") });
+      s.pushToast({ kind: "chat", title: tt("Anlayamadım"), detail: tt("Bir daha söyler misin?"), force: true });
       playAntic("suspicious");
       return;
     }
     // Duyduğu cümle hemen görünsün
-    s.pushToast({ kind: "chat", title: tt("Duydum"), detail: `“${text}”`, ms: 4000 });
-    const heardId = useNook.getState().toasts.at(-1)?.id;
+    // Sesli komut kullanıcının isteği: sessiz saatlerde de görünür
+    const heardId = s.pushToast({ kind: "chat", title: tt("Duydum"), detail: `“${text}”`, ms: 4000, force: true });
     // Sık komutlar (aç, çal, ses, durdur…) Gemini'ye sorulmadan hemen yapılır
     const t1 = performance.now();
     const local = await runLocalCommand(text).catch(() => null);
@@ -373,13 +379,13 @@ export async function handleVoiceAudio(audio: string | null) {
       s.pushChat({ id: crypto.randomUUID(), role: "user", text, voice: true });
       s.pushChat({ id: crypto.randomUUID(), role: "nook", text: local.note.text });
       useNook.setState((st) => ({ toasts: st.toasts.filter((x) => x.id !== heardId) }));
-      s.pushToast({ kind: "chat", title: `“${text}”`, detail: local.note.text, ms: 5000 });
+      s.pushToast({ kind: "chat", title: `“${text}”`, detail: local.note.text, ms: 5000, force: true });
       return;
     }
     // Gerisi Gemini'de, hızlı modelle (seçili model Pro olsa da sesli komut beklemesin)
     void sendChat(text, { voice: true, quick: true });
   } catch (e) {
-    s.pushToast({ kind: "chat", title: tt("Sesli komut"), detail: aiErrorText(e), ms: 5000 });
+    s.pushToast({ kind: "chat", title: tt("Sesli komut"), detail: aiErrorText(e), ms: 5000, force: true });
   } finally {
     useNook.getState().setBusy("voice", false);
   }
@@ -455,9 +461,10 @@ export function useAskScreenFeed() {
 /** İnternet bağlantısı */
 export function useOnlineFeed() {
   useEffect(() => {
-    void onlineState().then((o) => useNook.getState().setOnline(o));
+    void onlineState().then((o) => (useNook.getState().setOnline(o), noteOnline(o, true)));
     return subscribe<boolean>(EVENTS.online, (o) => {
       useNook.getState().setOnline(o);
+      noteOnline(o);
       playAntic(o ? "love" : "surprised");
     });
   }, []);
@@ -473,7 +480,7 @@ const duration = (secs: number) => {
 const since = (mins: number) => {
   const h = Math.floor(mins / 60);
   const m = mins % 60;
-  return !h ? tt("{0} dakikadır", m) : !m ? `${h} saattir` : tt("{0} saat {1} dakikadır", h, m);
+  return !h ? tt("{0} dakikadır", m) : !m ? tt("{0} saattir", h) : tt("{0} saat {1} dakikadır", h, m);
 };
 
 /** Oyundan çıkınca: süre ve en yüksek yük. */
@@ -519,7 +526,7 @@ export function useGameFeed() {
     return subscribe<GamePeekPayload>(EVENTS.gameBreak, (g) => {
       useNook.getState().pushToast({
         kind: "break",
-        title: `${since(g.mins)} ${g.app} oynuyorsun`,
+        title: tt("{0} {1} oynuyorsun", since(g.mins), g.app),
         detail: tt("Biraz su iç, gözlerini dinlendir, bir esne"),
         ms: 7500,
       });

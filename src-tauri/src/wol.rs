@@ -347,10 +347,14 @@ pub fn wol_status() -> WolStatus {
 pub async fn wol_fix() -> Result<WolStatus, String> {
     #[cfg(windows)]
     {
-        tauri::async_runtime::spawn_blocking(imp::fix).await.map_err(|e| e.to_string())??;
-        // Ağ kartı yeniden başlarken adres bir an kaybolur
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        Ok(imp::status())
+        tauri::async_runtime::spawn_blocking(|| {
+            imp::fix()?;
+            // Ağ kartı yeniden başlarken adres bir an kaybolur
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            Ok(imp::status())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
     #[cfg(not(windows))]
     Err("Yalnızca Windows".into())

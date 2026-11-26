@@ -30,6 +30,11 @@ pub struct Output {
 
 #[tauri::command]
 pub async fn quick_state() -> QuickState {
+    // Radyo sorguları (WinRT .join()) ve ses cihazları bekletir: async iş parçacığını tutmasın
+    tauri::async_runtime::spawn_blocking(quick_state_now).await.unwrap_or_else(|_| quick_state_now())
+}
+
+fn quick_state_now() -> QuickState {
     QuickState {
         wifi: imp::radio(imp::Kind::WiFi),
         bluetooth: imp::radio(imp::Kind::Bluetooth),
@@ -49,6 +54,11 @@ pub fn volume_state() -> (Option<f32>, bool) {
 
 pub fn set_muted(on: bool) -> Result<(), String> {
     imp::set_endpoint_muted(false, on)
+}
+
+/// Mikrofon şu an kapalı mı (telefonun mikrofon kutucuğu); bilinmiyorsa None
+pub fn mic_muted_now() -> Option<bool> {
+    if crate::shield::quick_mic_zeroed() { Some(true) } else { imp::endpoint_muted(true) }
 }
 
 /// Varsayılan mikrofonu sustur / aç (mikrofon tuşu, görüşme yokken)

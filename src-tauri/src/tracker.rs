@@ -254,16 +254,16 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
 
                     // Yalnızca gerçek bir dosya/klasör sürüklenirken sallama rafı açar;
                     // pencere taşırken ya da boş alanda seçim yaparken açılmaz.
-                    if shake.step(px, file_drag) && shared.settings().shelf_shake {
+                    if shake.step(px, file_drag) && shared.setting(|s| s.shelf_shake) {
                         crate::log::write("info", "raf: sallama");
                         let _ = app.emit_to(crate::shortcut::target(&app).as_str(), "nook://shelf-shake", ());
                     }
 
                     if follow_checked.elapsed() >= FOLLOW_POLL {
                         follow_checked = Instant::now();
-                        if shared.settings().monitor_mode == MonitorMode::Follow {
+                        if shared.setting(|s| s.monitor_mode) == MonitorMode::Follow {
                             if monitors_at.elapsed() >= MONITOR_REFRESH {
-                                monitors = app.available_monitors().unwrap_or_default();
+                                monitors = crate::window::monitors(&app);
                                 monitors_at = Instant::now();
                             }
                             follow(&app, &shared, &monitors, (px, py), &prev, &mut candidate);
@@ -275,7 +275,7 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
 
                 if idle_checked.elapsed() >= IDLE_POLL {
                     idle_checked = Instant::now();
-                    let limit = shared.settings().sleep_after_sec;
+                    let limit = shared.setting(|s| s.sleep_after_sec);
                     if let Some(idle) = system_idle() {
                         let now = limit > 0 && idle >= Duration::from_secs(limit);
                         if now != asleep {
@@ -313,7 +313,7 @@ fn follow(
         return;
     }
     // Oyun ya da tam ekran video açıkken "Tam ekranda ikinci ekrana geç" etkinse imleç o ekrana gitse bile Nook dönmez
-    if shared.settings().game_second_screen {
+    if shared.setting(|s| s.game_second_screen) {
         if let Some((gl, gt, _, _)) = *shared.full_screen.lock().unwrap() {
             if target.position().x == gl && target.position().y == gt {
                 *candidate = None;

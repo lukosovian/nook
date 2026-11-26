@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { AppWindow, ArrowRightLeft, Calculator, Clapperboard, CornerDownLeft, Globe, Languages, MessageCircle, Search, Smile, StickyNote, Timer, TrendingUp, type LucideIcon } from "lucide-react";
+import { AppWindow, ArrowRightLeft, Calculator, Clapperboard, CornerDownLeft, Globe, Languages, MessageCircle, Search, Smile, StickyNote, Timer, TrendingUp, Zap, type LucideIcon } from "lucide-react";
 import { playAntic } from "../../hooks/useAntics";
 import { copyText, listApps, openPath, setInteractive, type AppEntry } from "../../lib/bridge";
 import { sendChat } from "../../lib/chat";
 import { useArgus } from "../../lib/argus";
-import { search, searchOnline, startTimer, type ResultKind, type SearchResult } from "../../lib/search";
+import { runAction, search, searchOnline, startTimer, type ResultKind, type SearchResult } from "../../lib/search";
 import { useNook } from "../../store/nook";
 import { Frame, HUB_COLOR } from "../panels/Frame";
-import { ACCENT, MiniNook, tintBg, tintText } from "../ui/primitives";
+import { ACCENT, EmptyState, MiniNook, tintBg, tintText } from "../ui/primitives";
 import { tt } from "../../lib/i18n";
+import { ek, nookName } from "../../lib/look";
 
 const KIND: Record<ResultKind, { icon: LucideIcon; color: string }> = {
   calc: { icon: Calculator, color: ACCENT.orange },
@@ -23,9 +24,26 @@ const KIND: Record<ResultKind, { icon: LucideIcon; color: string }> = {
   ask: { icon: MessageCircle, color: ACCENT.purple },
   argus: { icon: Clapperboard, color: ACCENT.orange },
   timer: { icon: Timer, color: ACCENT.yellow },
+  action: { icon: Zap, color: ACCENT.green },
 };
 
-const HINTS = ["Spotify", "12*3+4", "100 usd tl", "10 km mi", "en: günaydın", "emoji kalp", "not: süt al", "çay 3 dk"];
+/** Sonuç türlerinin küçük grup başlıkları (Hesap · Uygulamalar · Argus…) */
+const GROUP: Record<ResultKind, string> = {
+  calc: "Hesap",
+  convert: "Hesap",
+  currency: "Hesap",
+  translate: "Çeviri",
+  emoji: "Emoji",
+  app: "Uygulamalar",
+  web: "Sor ve ara",
+  note: "Not",
+  ask: "Sor ve ara",
+  argus: "Argus",
+  timer: "Zamanlayıcı",
+  action: "Eylem",
+};
+
+const HINTS = ["Spotify", "12*3+4", tt("100 usd tl"), "10 km mi", tt("en: günaydın"), tt("emoji kalp"), tt("not: süt al"), tt("çay 3 dk")];
 
 /** Uygulama listesi oturum boyunca bir kez okunur. */
 let appsCache: Promise<AppEntry[]> | undefined;
@@ -53,14 +71,25 @@ export function SearchPanel() {
   const local = useMemo(() => search(query, apps, argusItems), [query, apps, argusItems]);
   // Döviz/çeviri: yazmayı bırakınca (350 ms) internetten — bu sırada Nook "düşünür"
   const [online, setOnline] = useState<SearchResult[]>([]);
+  // İnternet sonucu beklenirken "bulunamadı" görünmesin
+  const [settled, setSettled] = useState(false);
   useEffect(() => {
     setOnline([]);
+    setSettled(false);
     let alive = true;
     const t = window.setTimeout(() => {
       useNook.getState().setBusy("search", true);
       void searchOnline(query)
-        .then((r) => alive && setOnline(r))
-        .finally(() => useNook.getState().setBusy("search", false));
+        .then((r) => {
+          if (!alive) return;
+          setOnline(r);
+          // Üste eklenen sonuçlar ↑↓ ile seçileni kaydırmasın
+          setActive((a) => (a === 0 ? 0 : a + r.length));
+        })
+        .finally(() => {
+          useNook.getState().setBusy("search", false);
+          if (alive) setSettled(true);
+        });
     }, 350);
     return () => {
       alive = false;
@@ -68,7 +97,15 @@ export function SearchPanel() {
     };
   }, [query]);
   const results = useMemo(() => [...online, ...local], [online, local]);
+  // Yalnızca "sor" ve "Google'da ara" kaldıysa: boş durum, Enter soruyu sohbete gönderir
+  const askOnly = results.find((r) => r.kind === "ask");
+  const empty = !!query && settled && !!askOnly && results.every((r) => r.kind === "ask" || r.id === "web");
   useEffect(() => setActive(0), [query]);
+  const list = useRef<HTMLDivElement>(null);
+  // ↑↓ ile seçilen satır hep görünsün
+  useEffect(() => {
+    list.current?.querySelector("[data-sel]")?.scrollIntoView({ block: "nearest" });
+  }, [active]);
 
   const run = async (r: SearchResult) => {
     if (r.kind === "calc" || r.kind === "convert" || r.kind === "currency" || r.kind === "translate" || r.kind === "emoji") {
@@ -95,6 +132,11 @@ export function SearchPanel() {
       const { note, setNote } = useNook.getState();
       setNote(note ? `${note}\n${r.payload}` : r.payload);
       playAntic("hop");
+    } else if (r.kind === "action") {
+      close();
+      await runAction(r.payload);
+      playAntic("wink");
+      return;
     } else if (r.kind === "timer") {
       startTimer(r.payload);
       playAntic("hop");
@@ -112,6 +154,9 @@ export function SearchPanel() {
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setActive((a) => Math.max(0, a - 1));
+    } else if (e.key === "Enter" && empty) {
+      e.preventDefault();
+      void run(askOnly!);
     } else if (e.key === "Enter" && results[active]) {
       e.preventDefault();
       void run(results[active]);
@@ -134,7 +179,7 @@ export function SearchPanel() {
           />
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div ref={list} className="min-h-0 flex-1 overflow-y-auto">
           {!query && (
             <div className="flex h-full flex-col items-center justify-center gap-2">
               <div className="flex flex-wrap justify-center gap-1">
@@ -151,13 +196,38 @@ export function SearchPanel() {
               <p className="text-[10px] text-label-3">{tt("↑↓ seç · Enter çalıştır · Esc kapat")}</p>
             </div>
           )}
+          {empty && (
+            <EmptyState
+              color={ACCENT.purple}
+              title={tt("\"{0}\" bulunamadı", query.trim())}
+              hint={tt("Enter'a basınca soru sohbete gider")}
+              action={{ label: `${tt("{0} sor", ek(nookName(), "a"))} ↵`, onClick: () => void run(askOnly!) }}
+            />
+          )}
           <AnimatePresence initial={false}>
-            {results.map((r, i) => {
+            {!empty && results.flatMap((r, i) => {
               const kind = KIND[r.kind];
               const selected = i === active;
-              return (
+              const group = GROUP[r.kind];
+              const head =
+                i === 0 || GROUP[results[i - 1].kind] !== group ? (
+                  <motion.p
+                    key={`g:${r.id}`}
+                    layout="position"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.12 }}
+                    className={`px-2.5 pb-0.5 text-[9.5px] font-medium uppercase tracking-[0.12em] text-label-3 ${i === 0 ? "" : "pt-1.5"}`}
+                  >
+                    {tt(group)}
+                  </motion.p>
+                ) : null;
+              return [
+                head,
                 <motion.button
                   key={r.id}
+                  data-sel={selected || undefined}
                   layout="position"
                   initial={{ opacity: 0, y: -4 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -174,8 +244,8 @@ export function SearchPanel() {
                     {r.subtitle}
                   </span>
                   {selected && <CornerDownLeft size={11} strokeWidth={2.4} style={{ color: tintText(kind.color) }} />}
-                </motion.button>
-              );
+                </motion.button>,
+              ];
             })}
           </AnimatePresence>
         </div>

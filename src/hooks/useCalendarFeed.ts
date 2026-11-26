@@ -25,11 +25,12 @@ export function useCalendarFeed() {
     }
     let alive = true;
     const load = () =>
-      syncFeeds(urls).then(({ events, errors }) => {
+      syncFeeds(urls).then(({ events, errors, failed }) => {
         if (!alive) return;
         note(`takvim: ${events.length} etkinlik, ${errors.length} hata`);
-        // Hepsi hata verdiyse eskisini koru (internet yokken takvim boşalmasın)
-        if (events.length || !errors.length) useNook.getState().setExtEvents(events);
+        // İndirilemeyen aboneliğin eski etkinlikleri kalsın (internet yokken ya da bir adres geçici bozukken takvim boşalmasın)
+        const kept = useNook.getState().extEvents.filter((e) => failed.some((i) => e.id.startsWith(`${i}-`)));
+        if (events.length || kept.length || !errors.length) useNook.getState().setExtEvents([...events, ...kept].sort((a, b) => a.start - b.start));
       });
     // Adres yazılırken her tuşta indirme
     const first = window.setTimeout(load, 1200);
@@ -55,6 +56,8 @@ export function useExtReminders() {
       const st = useNook.getState();
       const lead = st.settings.calRemindExt;
       const now = Date.now();
+      // Toplantı bağlantısı olan etkinlikte kartta "Katıl"
+      const join = (e: (typeof st.extEvents)[number]) => (st.settings.meetingJoin && e.link ? e.link : undefined);
       if (lead >= 0) {
         for (const e of st.extEvents) {
           if (e.allDay || told.has(e.id)) continue;
@@ -62,8 +65,20 @@ export function useExtReminders() {
           // Bu aralıkta vakti gelenler (Nook kapalıyken geçenler sessiz geçer; uykudan dönünce 2 dk'dan eskisi de)
           if (at > last && at <= now && now - at <= 120_000) {
             told.add(e.id);
-            st.pushToast({ kind: "calendar", title: e.title, detail: lead ? tt("{0} dk sonra · {1}", lead, e.time) : tt("Şimdi başlıyor · {0}", e.time), ms: 8000 });
+            st.pushToast({ kind: "calendar", title: e.title, detail: lead ? tt("{0} dk sonra · {1}", lead, e.time) : tt("Şimdi başlıyor · {0}", e.time), ms: join(e) ? 20_000 : 8000, join: join(e) });
             playAntic("surprised");
+          }
+        }
+      }
+      // Hatırlatma kapalıysa ya da 5 dakikadan erkense: toplantı başlamadan bir dakika önce yalnızca "Katıl" kartı
+      if (lead < 0 || lead > 5) {
+        for (const e of st.extEvents) {
+          const link = join(e);
+          if (!link || e.allDay || told.has(`${e.id}:join`)) continue;
+          const at = e.start - 60_000;
+          if (at > last && at <= now && now - at <= 120_000) {
+            told.add(`${e.id}:join`);
+            st.pushToast({ kind: "calendar", title: e.title, detail: tt("Toplantı başlıyor · {0}", e.time), ms: 20_000, join: link });
           }
         }
       }

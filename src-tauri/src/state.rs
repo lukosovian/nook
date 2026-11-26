@@ -123,6 +123,8 @@ pub struct Settings {
     pub hum_shortcut: String,
     /// Parçacık seçici: adada parçacık listesi açılır, seçilen önceki pencereye yapıştırılır
     pub snippet_shortcut: String,
+    /// Ekrandan yazı kopyala: seçilen alandaki yazı OCR ile panoya (ayar kapalıysa ön yüz boş yollar)
+    pub ocr_shortcut: String,
     /// Otomatik Hum: arkada dinler, bulduğu şarkıları kaydeder
     pub hum_auto: bool,
     /// Kısayol tuşlarının klavye kısayolları (basılınca ön yüz o tuşu çalıştırır)
@@ -206,6 +208,7 @@ impl Default for Settings {
             live_shortcut: "Ctrl+Alt+L".into(),
             hum_shortcut: "Ctrl+Alt+M".into(),
             snippet_shortcut: "Ctrl+Alt+P".into(),
+            ocr_shortcut: "Ctrl+Alt+T".into(),
             hum_auto: false,
             deck_hotkeys: Vec::new(),
             log_days: 14,
@@ -292,5 +295,10 @@ impl Shared {
 
     pub fn settings(&self) -> Settings {
         self.settings.lock().unwrap().clone()
+    }
+
+    /// Ayarlardan birkaç alanı kopyalamadan okur (sık dönen döngüler için; bütün Settings klonlanmaz)
+    pub fn setting<R>(&self, f: impl FnOnce(&Settings) -> R) -> R {
+        f(&self.settings.lock().unwrap())
     }
 }

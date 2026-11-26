@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Gauge, HardDrive, Usb } from "lucide-react";
 import { useScrollMemory } from "../../hooks/useScrollMemory";
-import { diskEject, diskHealth, localIp, speedTest, systemDisks, systemUptime, type DiskVolume, type PhysicalDisk } from "../../lib/bridge";
+import { diskEject, diskHealth, localIp, speedTest, statsWatch, systemDisks, systemUptime, type DiskVolume, type PhysicalDisk } from "../../lib/bridge";
 import { formatSize } from "../../lib/format";
 import { useNook } from "../../store/nook";
 import { ACCENT, Bar, EmptyState, levelColor, MiniNook, SectionLabel, tintBg, tintText } from "../ui/primitives";
 import { dec, pct as fmtPct, tt } from "../../lib/i18n";
+import { healthOf, useBatteryWear } from "../../lib/batteryCare";
 
 /** Üstte işlemci, ekran kartı, bellek (ve pil) kartları; altında ağ (grafik, hız testi), bütün diskler. Rust saniyede bir günceller. */
 export function StatsPanel() {
   const scroller = useRef<HTMLDivElement>(null);
   useScrollMemory("stats", scroller);
+  useEffect(() => {
+    void statsWatch(true);
+    return () => void statsWatch(false);
+  }, []);
   const stats = useNook((s) => s.stats);
   const netHistory = useNook((s) => s.netHistory);
   const cpuHistory = useNook((s) => s.cpuHistory);
@@ -27,10 +32,33 @@ export function StatsPanel() {
         <Meter tag="RAM" label={tt("Bellek")} pct={memPct} value={`${gb(stats.memUsed)} / ${gb(stats.memTotal)}`} unit="GB" />
         {b && <Meter tag={tt("PİL")} label={b.charging ? tt("Şarjda") : tt("Pil")} pct={b.percent} value={fmtPct(b.percent)} color={b.charging ? ACCENT.green : levelColor(b.percent)} />}
       </div>
+      {b && <BatteryWear />}
 
       <Network down={stats.netDown} up={stats.netUp} history={netHistory} />
       <Disks />
       <Uptime />
+    </div>
+  );
+}
+
+/** Pil bakımı: haftalık örneklerden pil sağlığı (tam dolu / tasarım kapasitesi) ve geçen haftaya göre değişim */
+function BatteryWear() {
+  const on = useNook((s) => s.settings.batteryCare);
+  const samples = useBatteryWear((w) => w.samples);
+  const last = samples[samples.length - 1];
+  if (!on || !last) return null;
+  const prev = samples[samples.length - 2];
+  const h = healthOf(last);
+  const c = levelColor(h);
+  return (
+    <div className="flex items-center gap-2 rounded-tile border px-3 py-1.5 text-[10.5px] tabular-nums" style={{ background: tintBg(c, 6), borderColor: tintBg(c, 20) }} title={tt("Tam dolu kapasite / tasarım kapasitesi; haftada bir ölçülür")}>
+      <span className="font-bold" style={{ color: tintText(c) }}>
+        {tt("Pil sağlığı {0}", fmtPct(h))}
+      </span>
+      <span className="truncate text-label-3">
+        {dec(last.full / 1000)} / {dec(last.design / 1000)} Wh{last.cycles ? ` · ${tt("{0} döngü", last.cycles)}` : ""}
+      </span>
+      {prev && <span className="ml-auto shrink-0 text-label-3">{tt("geçen hafta {0}", fmtPct(healthOf(prev)))}</span>}
     </div>
   );
 }

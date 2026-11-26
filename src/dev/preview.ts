@@ -148,7 +148,7 @@ export function applyPreview(mode: string) {
       { id: "p3", title: "Not 3", text: "", at: Date.now() },
     ],
     padId: "p1",
-    stopwatch: mode === "watchmini" || params0.has("sw") ? { startedAt: Date.now() - 754_300, acc: 0, laps: params0.has("sw") ? [512_400, 260_100] : [] } : null,
+    stopwatch: mode === "watchmini" || params0.has("sw") ? { startedAt: Date.now() - 754_300, acc: 0, laps: params0.has("sw") ? [512_400, 330_800, 260_100] : [] } : null,
     extSyncedAt: 0,
     extEvents: CLAUDE_IDLE.includes(mode) && !params0.has("event") ? [] : [
       { id: "e1", day: dayKey(), time: "14:00", title: "Sprint planlama", start: Date.now() + 12 * 60_000, end: Date.now() + 72 * 60_000, allDay: false },
@@ -165,6 +165,7 @@ export function applyPreview(mode: string) {
       { id: 5, app: "Discord", appId: "d", title: "Ayşe", body: "Biletleri aldım", icon: null, at: Date.now() - 35 * 60_000 },
       { id: 6, app: "Steam", appId: "s", title: "İndirim", body: "İstek listendeki 2 oyun indirimde", icon: null, at: Date.now() - 26 * 3600_000 },
       { id: 7, app: "Mail", appId: "m", title: "Fatura", body: "Kasım ayı faturanız hazır", icon: null, at: Date.now() - 4 * 86_400_000 },
+      { id: 8, app: "Spotify", appId: "sp", title: "Yeni çalma listesi", body: "Haftalık keşif hazır", icon: null, at: Date.now() - 10 * 86_400_000 },
     ],
     // Pano › Parçacıklar (?preview=clip&snip)
     snippets: [
@@ -291,6 +292,32 @@ export function applyPreview(mode: string) {
   if (profile) useNook.getState().updateSettings({ homeProfile: profile as never });
   // ?lock → parola kilidi açık (yalnızca görünüm: hiçbir parola tutmaz)
   if (params.has("lock")) useNook.getState().updateSettings({ lockEnabled: true, lockHash: "00:" + "x" });
+  // ?offline → internet 3 dk önce koptu (kapalı adada kapsül)
+  if (params.has("offline")) {
+    useNook.setState({ online: false, media: null });
+    void import("../lib/netDrop").then((m) => m.useNetDrop.setState({ since: Date.now() - 3 * 60_000 - 12_000 }));
+  }
+  // ?battery → laptop pili ve haftalık pil sağlığı örnekleri (İstatistikler)
+  if (params.has("battery")) {
+    const st = useNook.getState();
+    if (st.stats) useNook.setState({ stats: { ...st.stats, battery: { percent: 76, charging: true } } });
+    const wk = 7 * 86_400_000;
+    void import("../lib/batteryCare").then((m) =>
+      m.useBatteryWear.setState({ present: true, samples: [{ at: Date.now() - wk, design: 52_000, full: 46_280, cycles: 208 }, { at: Date.now(), design: 52_000, full: 45_760, cycles: 214 }] }),
+    );
+  }
+  // ?layouts → Kontrol › Pencere düzenleri (örnek düzenlerle)
+  if (params.has("layouts")) {
+    const e = (exe: string, title: string) => ({ exe: `C:\\Apps\\${exe}.exe`, title, monitor: "\\\\.\\DISPLAY1", x: 0, y: 0, w: 960, h: 1040, max: false });
+    void import("../lib/winLayouts").then((m) =>
+      m.useWinLayouts.setState({
+        layouts: [
+          { id: "l1", name: "İş", entries: [e("Code", "Nook"), e("msedge", "Docs"), e("Slack", "Slack")], at: Date.now() - 2 * 86_400_000 },
+          { id: "l2", name: "Oyun", entries: [e("Discord", "Discord"), e("Spotify", "Spotify")], at: Date.now() - 5 * 3_600_000 },
+        ],
+      }),
+    );
+  }
   if (mode === "calendar" && !useNook.getState().events.length) {
     const st = useNook.getState();
     const d = (n: number) => dayKey(new Date(Date.now() + n * 86_400_000));

@@ -3,7 +3,7 @@
  *  - Döviz: open.er-api.com (6 saatte bir önbelleklenir) — "100 usd tl", "50 euro kaç tl"
  *  - Çeviri: MyMemory — "en: merhaba dünya", "tr: good morning", "çevir: hello"
  */
-import { formatNumber } from "./calc";
+import { formatNumber, parseNum } from "./calc";
 
 const CURRENCY_ALIASES: Record<string, string> = {
   tl: "TRY",
@@ -53,7 +53,7 @@ export function parseCurrency(q: string): { amount: number; from: string; to: st
   const from = CURRENCY_ALIASES[m[2].toLowerCase()] ?? (/^[A-Z]{3}$/i.test(m[2]) ? m[2].toUpperCase() : null);
   const toRaw = m[3]?.toLowerCase();
   const to = toRaw ? (CURRENCY_ALIASES[toRaw] ?? (/^[a-z]{3}$/i.test(toRaw) ? toRaw.toUpperCase() : null)) : "TRY";
-  const amount = parseFloat(m[1].replace(/\./g, "").replace(",", "."));
+  const amount = parseNum(m[1]);
   // En az bir taraf bilinen bir para birimi olmalı (yoksa "10 km mi" gibi şeyler kur sanılır)
   if (!from || !to || from === to || !Number.isFinite(amount)) return null;
   if (!(m[2].toLowerCase() in CURRENCY_ALIASES) && !(toRaw && toRaw in CURRENCY_ALIASES)) return null;

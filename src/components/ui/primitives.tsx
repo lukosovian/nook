@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { Check, ChevronDown, type LucideIcon } from "lucide-react";
 import { spring } from "../../lib/motion";
 import { useNook } from "../../store/nook";
-import { tt } from "../../lib/i18n";
+import { tt, locale } from "../../lib/i18n";
 
 /** Vurgu renkleri */
 export const ACCENT = {
@@ -348,6 +348,7 @@ export function Bar({ pct, color, className = "" }: { pct: number; color: string
 /**
  * Açılır seçim — Windows'un kendi listesi adanın (pencerenin) dışına taşıyordu; imleç oraya
  * gidince ada kapanıp seçim yapılamıyordu. Bu liste her zaman adanın içinde açılır.
+ * Klavyeyle de: ↑↓ / Home / End, harfle atlama, Enter ya da Boşluk seçer; kapanınca odak düğmeye döner.
  */
 export function Dropdown<T extends string | number>({
   options,
@@ -370,6 +371,21 @@ export function Dropdown<T extends string | number>({
   const menu = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const current = options.find((o) => o.id === value);
+  // Klavyeyle vurgulanan satır; kb: klavyeyle açıldı ya da gezildi (halka ve alt ipucu görünür)
+  const [hi, setHi] = useState(0);
+  const [kb, setKb] = useState(false);
+  const typed = useRef({ text: "", at: 0 });
+  const show = (o: boolean, viaKey = false) => {
+    if (o) {
+      setHi(Math.max(0, options.findIndex((x) => x.id === value)));
+      setKb(viaKey);
+    }
+    setOpen(o);
+  };
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
 
   // Açıkken ada kapanmasın
   useEffect(() => {
@@ -383,7 +399,7 @@ export function Dropdown<T extends string | number>({
     const b = button.current.getBoundingClientRect();
     const island = button.current.closest("[data-island]")?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, window.innerHeight);
     const pad = 8;
-    const want = options.length * 26 + 8;
+    const want = options.length * 26 + 8 + (kb ? 28 : 0);
     const below = island.bottom - pad - (b.bottom + 4);
     const above = b.top - 4 - (island.top + 36);
     const down = below >= want || below >= above;
@@ -391,7 +407,7 @@ export function Dropdown<T extends string | number>({
     const width = Math.max(b.width, 150);
     const left = Math.min(Math.max(island.left + pad, b.right - width), island.right - pad - width);
     setPos({ left, top: down ? b.bottom + 4 : b.top - 4 - maxHeight, width, maxHeight });
-  }, [open, options.length]);
+  }, [open, options.length, kb]);
 
   useEffect(() => {
     if (!open) return;
@@ -399,7 +415,14 @@ export function Dropdown<T extends string | number>({
       const t = e.target as Node;
       if (!menu.current?.contains(t) && !button.current?.contains(t)) setOpen(false);
     };
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Esc yalnızca menüyü kapatsın (tam ekran ada da kapanmasın)
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      button.current?.focus();
+    };
     // Arkadaki liste tekerlekle kaydırılırsa menü yerinde kalmasın (programlı kaydırmalar kapatmaz)
     const scroll = (e: Event) => !menu.current?.contains(e.target as Node) && setOpen(false);
     window.addEventListener("pointerdown", outside, true);
@@ -412,10 +435,52 @@ export function Dropdown<T extends string | number>({
     };
   }, [open]);
 
-  // Seçili olan görünsün
+  // Açılınca odak seçili satıra geçer ve o satır ortada görünür
   useEffect(() => {
-    if (open && pos) menu.current?.querySelector("[data-selected]")?.scrollIntoView({ block: "nearest" });
+    if (!open || !pos) return;
+    const el = menu.current?.querySelector<HTMLElement>("[data-selected]") ?? menu.current?.querySelector<HTMLElement>("[role=option]");
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView({ block: "center" });
   }, [open, pos]);
+
+  const move = (i: number) => {
+    const n = Math.max(0, Math.min(options.length - 1, i));
+    setHi(n);
+    setKb(true);
+    const el = menu.current?.querySelectorAll<HTMLElement>("[role=option]")[n];
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView({ block: "nearest" });
+  };
+  const onMenuKey = (e: React.KeyboardEvent) => {
+    const k = e.key;
+    if (k === "ArrowDown") move(hi + 1);
+    else if (k === "ArrowUp") move(hi - 1);
+    else if (k === "Home") move(0);
+    else if (k === "End") move(options.length - 1);
+    else if (k === "Enter" || k === " ") {
+      if (options[hi]) onChange(options[hi].id);
+      close();
+    } else if (k === "Tab") close();
+    else if (k.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      // Harfle atlama: hızlı yazılan harfler birleşir, aynı harf tekrarlanınca sıradakine geçer
+      const now = Date.now();
+      const t = typed.current;
+      t.text = now - t.at < 700 ? t.text + k.toLocaleLowerCase(locale()) : k.toLocaleLowerCase(locale());
+      t.at = now;
+      const same = [...t.text].every((c) => c === t.text[0]);
+      const q = same ? t.text[0] : t.text;
+      const start = same ? hi + 1 : hi;
+      for (let j = 0; j < options.length; j++) {
+        const idx = (start + j) % options.length;
+        if (options[idx].label.toLocaleLowerCase(locale()).startsWith(q)) {
+          move(idx);
+          break;
+        }
+      }
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
 
   return (
     <>
@@ -424,7 +489,14 @@ export function Dropdown<T extends string | number>({
         data-dropdown
         aria-label={label}
         aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="listbox"
+        // detail 0: Enter / Boşluk ile basıldı
+        onClick={(e) => show(!open, e.detail === 0)}
+        onKeyDown={(e) => {
+          if (open || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+          e.preventDefault();
+          show(true, true);
+        }}
         className="flex min-w-0 items-center gap-1 rounded-full bg-well py-0.5 pl-2.5 pr-1.5 text-[11px] font-medium text-label transition-colors hover:bg-well-hi"
         style={{ maxWidth }}
       >
@@ -436,6 +508,9 @@ export function Dropdown<T extends string | number>({
           {open && pos && (
             <motion.div
               ref={menu}
+              role="listbox"
+              aria-label={label}
+              onKeyDown={onMenuKey}
               className="fixed z-[100] overflow-y-auto rounded-row border border-white/10 p-1 shadow-[0_12px_30px_-8px_rgba(0,0,0,0.9)]"
               style={{ left: pos.left, top: pos.top, width: pos.width, maxHeight: pos.maxHeight, background: "#161618" }}
               initial={{ opacity: 0, scale: 0.96, y: -4 }}
@@ -443,24 +518,33 @@ export function Dropdown<T extends string | number>({
               exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.1 } }}
               transition={{ duration: 0.14 }}
             >
-              {options.map((o) => {
+              {options.map((o, i) => {
                 const sel = o.id === value;
+                const lit = kb && i === hi;
                 return (
                   <button
                     key={String(o.id)}
+                    role="option"
+                    aria-selected={sel}
+                    tabIndex={i === hi ? 0 : -1}
                     data-selected={sel || undefined}
                     onClick={() => {
                       onChange(o.id);
-                      setOpen(false);
+                      close();
                     }}
-                    className="flex w-full items-center gap-1.5 rounded-badge px-2 py-[5px] text-left text-[11.5px] transition-colors hover:bg-well-hi"
-                    style={sel ? { color: tintText(color), background: tintBg(color, 12) } : { color: "var(--color-label-2)" }}
+                    className="flex w-full items-center gap-1.5 rounded-badge px-2 py-[5px] text-left text-[11.5px] outline-none transition-colors hover:bg-well-hi focus-visible:outline-none!"
+                    // Genel odak halkası yerine satırın kendi 1px iç çizgisi (lit)
+                    style={{
+                      ...(sel ? { color: tintText(color), background: tintBg(color, 12) } : { color: "var(--color-label-2)" }),
+                      ...(lit ? { background: tintBg(color, sel ? 16 : 8), boxShadow: `inset 0 0 0 1px ${tintBg(color, 40)}` } : {}),
+                    }}
                   >
                     <span className="min-w-0 flex-1">{o.label}</span>
                     {sel && <Check size={12} strokeWidth={2.6} className="shrink-0" />}
                   </button>
                 );
               })}
+              {kb && <p className="mt-1 border-t border-white/[0.06] px-2 pb-0.5 pt-1 text-[9.5px] text-label-3">{tt("↑↓ seç · Enter")}</p>}
             </motion.div>
           )}
         </AnimatePresence>,

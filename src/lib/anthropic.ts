@@ -62,6 +62,32 @@ export async function checkClaude(key: string, model: string): Promise<void> {
   await (await client(key)).models.retrieve(model, {}, { timeout: 10_000 });
 }
 
+/**
+ * Akışsız tek seferlik istek (günlük, çeviri gibi kısa işler); düz metin cevabı döner. Az düşünür;
+ * geri çevrilirse boş döner.
+ */
+export async function claudeOnce(key: string, model: string, text: string, system: string, signal?: AbortSignal): Promise<string> {
+  const c = await client(key);
+  const message = await c.beta.messages.create(
+    {
+      model,
+      max_tokens: 16000,
+      system,
+      messages: [{ role: "user", content: text }],
+      output_config: { effort: "low" },
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+    },
+    { signal: signal ?? AbortSignal.timeout(60_000) },
+  );
+  if (message.stop_reason === "refusal") return "";
+  return message.content
+    .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
+    .map((b) => b.text)
+    .join("")
+    .trim();
+}
+
 /** Geçmişteki bir mesaj: düz metin ve (varsa) bu oturumda eklenen ekran görüntüsü */
 export interface ClaudeTurn {
   role: "user" | "assistant";

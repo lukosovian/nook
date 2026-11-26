@@ -32,7 +32,7 @@ import { note } from "../lib/log";
 import { detectSensitive, SENSITIVE_CLEAR_MS, SENSITIVE_LABEL } from "../lib/sensitive";
 import { fetchWeather } from "../lib/weather";
 import { MOVE_ANTIC, pickMove } from "../lib/moveFx";
-import { isLive, isSleeping, SULK_BELOW, useNook, type Antic, type Settings } from "../store/nook";
+import { chatSavePending, isLive, isSleeping, SULK_BELOW, useNook, type Antic, type Settings } from "../store/nook";
 import { islandModeOf } from "./useIslandMode";
 import { playAntic } from "./useAntics";
 import { dec, locale, tt } from "../lib/i18n";
@@ -333,6 +333,9 @@ export function useEventFeed() {
       subscribe<SysEvent>(EVENTS.event, (e) => {
         const { settings, pushToast } = useNook.getState();
         if (!settings.events) return;
+        // Yerlerine kendi kartları çıkar: internet gelince kesinti süresi + ping (netDrop), pil alt sınırı (batteryCare)
+        if (e.kind === "online" && settings.netCapsule) return;
+        if (e.kind === "battery-low" && settings.batteryCare && Number(e.detail.replace(/\D/g, "")) >= settings.batteryLow) return;
         pushToast(localizeEvent(e));
         const reaction = REACTION[e.kind];
         if (reaction) playAntic(reaction);
@@ -458,7 +461,7 @@ export function useShelfFeed() {
       const st = useNook.getState();
       if (!files.length) {
         openShelf(2500);
-        st.pushToast({ kind: "shelf", title: tt("Gezgin'de seçili dosya yok"), detail: tt("Dosyaları seç, sonra kısayola bas"), ms: 3500 });
+        st.pushToast({ kind: "shelf", title: tt("Gezgin'de seçili dosya yok"), detail: tt("Dosyaları seç, sonra kısayola bas"), ms: 3500, force: true });
         return;
       }
       st.addFiles(files);
@@ -483,6 +486,22 @@ export function useShelfFeed() {
       window.clearTimeout(shelfHold);
     };
   }, []);
+}
+
+/** Ekrandan yazı kopyala: Rust seçilen alandaki yazıyı okuyup panoya yazdı; adada kısa önizleme */
+export function useOcrFeed() {
+  useEffect(
+    () =>
+      subscribe<string>(EVENTS.ocr, (text) => {
+        const one = text.replace(/\s+/g, " ").trim();
+        useNook.getState().pushToast(
+          one
+            ? { kind: "clip", title: tt("Yazı kopyalandı"), detail: one.length > 90 ? `${one.slice(0, 90)}…` : one, ms: 3500, force: true }
+            : { kind: "clip", title: tt("Yazı bulunamadı"), detail: tt("Yazının tamamını içine alan bir alan seç"), ms: 3000, force: true },
+        );
+      }),
+    [],
+  );
 }
 
 /**
@@ -543,9 +562,13 @@ export function useFocusRelease() {
 export function useStorageSync() {
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
+      // Alışkanlıklar, Claude ve haberler ayrı kayıtta: öbür ada eski hâlini geri yazmasın
+      if (e.key === "nook-habits") return void import("../lib/habits").then((m) => m.useHabits.persist.rehydrate());
+      if (e.key === "nook-claude") return void import("../lib/claude").then((m) => m.useClaude.persist.rehydrate());
+      if (e.key === "nook-news") return void import("../lib/news").then((m) => m.useNews.persist.rehydrate());
       if (e.key !== "nook") return;
-      // Bu pencerede cevap akarken öbür pencerenin kaydı sohbeti eski hâline döndürmesin
-      const busy = useNook.getState().chatBusy;
+      // Cevap yalnızca ana adada akar: orada öbür pencerenin kaydı sohbeti eski hâline döndürmesin
+      const busy = isPrimary && (useNook.getState().chatBusy || chatSavePending());
       const chat = useNook.getState().chat;
       void Promise.resolve(useNook.persist.rehydrate()).then(() => busy && useNook.setState({ chat }));
     };
@@ -590,6 +613,8 @@ const native = (s: Settings, deck: DeckKey[] | null) => ({
   liveShortcut: s.liveShortcut ?? "",
   humShortcut: s.humShortcut ?? "",
   snippetShortcut: s.snippetShortcut ?? "",
+  // Ayar kapalıysa kısayol hiç kaydedilmez
+  ocrShortcut: s.ocr === false ? "" : s.ocrShortcut ?? "",
   humAuto: s.humAuto ?? false,
   logDays: s.logDays ?? 14,
   wallpaperCycle: s.wallpaperCycle ?? null,
@@ -657,7 +682,7 @@ export function useDownloadsFeed() {
           care(1);
           setMood("happy");
           window.setTimeout(() => useNook.getState().mood === "happy" && setMood("idle"), 900);
-          if (settings.events) pushToast({ kind: "download", title: tt("İndirme tamamlandı"), detail: `${files[0].name} rafta` });
+          if (settings.events) pushToast({ kind: "download", title: tt("İndirme tamamlandı"), detail: tt("{0} rafta", files[0].name) });
         })
       : () => {};
     return () => {

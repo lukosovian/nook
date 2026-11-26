@@ -145,6 +145,54 @@ pub fn primary_monitor(app: &AppHandle) -> Option<Monitor> {
     app.primary_monitor().ok().flatten().or_else(|| app.available_monitors().ok()?.into_iter().next())
 }
 
+/// Bağlı ekranlar, ana iş parçacığına sormadan (EnumDisplayMonitors): sık yoklayan döngüler için.
+/// Konum ve boyut `available_monitors()` ile aynı fiziksel piksel, ölçek ekranın kendi DPI'sı.
+pub fn monitors(app: &AppHandle) -> Vec<Monitor> {
+    #[cfg(windows)]
+    {
+        let _ = app;
+        native_monitors()
+    }
+    #[cfg(not(windows))]
+    app.available_monitors().unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn native_monitors() -> Vec<Monitor> {
+    use tauri::{PhysicalRect, PhysicalSize};
+    use windows_sys::Win32::Foundation::{BOOL, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+
+    unsafe extern "system" fn each(mon: HMONITOR, _dc: HDC, _r: *mut RECT, data: LPARAM) -> BOOL {
+        let out = &mut *(data as *mut Vec<Monitor>);
+        let mut mi: MONITORINFOEXW = std::mem::zeroed();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(mon, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO) != 0 {
+            let (r, w) = (mi.monitorInfo.rcMonitor, mi.monitorInfo.rcWork);
+            let (mut dx, mut dy) = (96u32, 96u32);
+            let scale = if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) == 0 { dx as f64 / 96.0 } else { 1.0 };
+            let len = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
+            out.push(
+                tauri_runtime::monitor::Monitor {
+                    name: Some(String::from_utf16_lossy(&mi.szDevice[..len])),
+                    size: PhysicalSize::new((r.right - r.left) as u32, (r.bottom - r.top) as u32),
+                    position: PhysicalPosition::new(r.left, r.top),
+                    work_area: PhysicalRect { position: PhysicalPosition::new(w.left, w.top), size: PhysicalSize::new((w.right - w.left) as u32, (w.bottom - w.top) as u32) },
+                    scale_factor: scale,
+                }
+                .into(),
+            );
+        }
+        1
+    }
+    let mut out: Vec<Monitor> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(each), &mut out as *mut _ as LPARAM);
+    }
+    out
+}
+
 pub fn monitor_name(m: &Monitor) -> String {
     m.name().cloned().unwrap_or_default()
 }

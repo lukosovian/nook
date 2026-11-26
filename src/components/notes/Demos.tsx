@@ -54,6 +54,10 @@ import { DEMOS29 } from "./Demos29";
 import { DEMOS30 } from "./Demos30";
 import { DEMOS31 } from "./Demos31";
 import { DEMOS39 } from "./Demos39";
+import { DEMOS40 } from "./Demos40";
+import { DEMOS41 } from "./Demos41";
+import { DEMOS42 } from "./Demos42";
+import { DEMOS43 } from "./Demos43";
 import { DEMOS38 } from "./Demos38";
 import { DEMOS37 } from "./Demos37";
 import { DEMOS32 } from "./Demos32";
@@ -885,6 +889,10 @@ export const DEMOS: Record<DemoId, () => React.JSX.Element> = {
   ...DEMOS29,
   ...DEMOS30,
   ...DEMOS31,
+  ...DEMOS43,
+  ...DEMOS42,
+  ...DEMOS41,
+  ...DEMOS40,
   ...DEMOS39,
   ...DEMOS38,
   ...DEMOS37,

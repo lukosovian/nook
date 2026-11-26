@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Simge kısayolu (wake): renkli, açık temalı başlatıcıda da görünsün -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FF8F6BFF"
+        android:pathData="M11,2H13V12H11ZM6.3,5.3L7.7,6.7A7,7 0,1 0,16.3 6.7L17.7,5.3A9,9 0,1 1,6.3 5.3Z" />
+</vector>

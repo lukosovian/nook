@@ -92,7 +92,42 @@ fn ts_cli(args: &[&str]) -> Option<std::process::Output> {
     if !exe.exists() {
         return None;
     }
-    std::process::Command::new(exe).args(args).creation_flags(CREATE_NO_WINDOW).output().ok()
+    let mut child = std::process::Command::new(exe)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    // Çıktı ayrı iş parçacıklarında okunur (pipe dolup komut takılmasın)
+    let drain = |r: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut v);
+            }
+            v
+        })
+    };
+    let out = drain(child.stdout.take().map(|r| Box::new(r) as _));
+    let err = drain(child.stderr.take().map(|r| Box::new(r) as _));
+    // Tailscale hizmeti takılırsa komut dönmeyebilir: süre dolunca kapat (`up` kendi 20 sn'sini bekler)
+    let budget = std::time::Duration::from_secs(if args.first() == Some(&"up") { 25 } else { 5 });
+    let deadline = std::time::Instant::now() + budget;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let (stdout, stderr) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    Some(std::process::Output { status: status?, stdout, stderr })
 }
 
 #[cfg(windows)]
@@ -689,8 +724,7 @@ fn refresh_wake() -> WakeOutside {
         }
         return store_wake(st);
     }
-    let o = lan.octets();
-    let broadcast = std::net::Ipv4Addr::new(o[0], o[1], o[2], 255);
+    let broadcast = broadcast_of(lan);
     let mut last_err = None;
     for (port, to_broadcast) in ROUTES {
         let r = if to_broadcast {
@@ -710,6 +744,55 @@ fn refresh_wake() -> WakeOutside {
         st.error = last_err.map(|e| format!("Modem yönlendirmeyi kabul etmedi: {e}"));
     }
     store_wake(st)
+}
+
+/// Yerel ağın yayın adresi: kartın önek uzunluğundan (bulunamazsa /24)
+fn broadcast_of(lan: std::net::Ipv4Addr) -> std::net::Ipv4Addr {
+    let prefix = prefix_len(lan).filter(|p| (8..=30).contains(p)).unwrap_or(24);
+    std::net::Ipv4Addr::from(u32::from(lan) | (u32::MAX >> prefix))
+}
+
+/// Bu adresin bağlı olduğu ağın önek uzunluğu (GetAdaptersAddresses › OnLinkPrefixLength)
+#[cfg(windows)]
+fn prefix_len(ip: std::net::Ipv4Addr) -> Option<u32> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH};
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    unsafe {
+        let mut size: u32 = 16 * 1024;
+        let mut buf: Vec<u8>;
+        loop {
+            buf = vec![0u8; size as usize];
+            let r = GetAdaptersAddresses(AF_INET as u32, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, std::ptr::null(), buf.as_mut_ptr().cast(), &mut size);
+            if r == 111 {
+                continue; // ERROR_BUFFER_OVERFLOW: size büyütüldü
+            }
+            if r != 0 {
+                return None;
+            }
+            break;
+        }
+        let mut p = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !p.is_null() {
+            let mut u = (*p).FirstUnicastAddress;
+            while !u.is_null() {
+                let sa = (*u).Address.lpSockaddr;
+                if !sa.is_null() && (*sa).sa_family == AF_INET {
+                    let sin = &*(sa as *const SOCKADDR_IN);
+                    if std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.S_un.S_addr)) == ip {
+                        return Some((*u).OnLinkPrefixLength as u32);
+                    }
+                }
+                u = (*u).Next;
+            }
+            p = (*p).Next;
+        }
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn prefix_len(_: std::net::Ipv4Addr) -> Option<u32> {
+    None
 }
 
 fn store_wake(mut st: WakeOutside) -> WakeOutside {

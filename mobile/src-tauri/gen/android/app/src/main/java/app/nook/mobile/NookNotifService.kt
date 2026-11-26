@@ -61,7 +61,7 @@ class NookNotifService : NotificationListenerService() {
     override fun onListenerConnected() {
         PcLink.prefs(this).edit().putBoolean("notifBound", true).apply()
         watchPhone()
-        if (replies.isNotEmpty()) startReplyPoller(applicationContext)
+        startReplyPoller(applicationContext)
     }
 
     /** Android servisi bıraktı (güncellemeden sonra sık olur): yeniden bağlanmayı iste */
@@ -135,6 +135,8 @@ class NookNotifService : NotificationListenerService() {
             if (sbn.key != null && sbn.key == call?.key) endCall(applicationContext)
             if (!PcLink.prefs(this).getBoolean("notifOn", true)) return
             val key = sbn.key ?: return
+            // Yalnızca PC'ye gönderilmiş (ya da gönderilmeyi bekleyen) bildirim için PC'ye haber ver
+            if (synchronized(sentKeys) { sentKeys.remove(key) } == null) return
             val ctx = applicationContext
             PcLink.io.execute {
                 PcLink.dropQueued(ctx, key)
@@ -213,6 +215,7 @@ class NookNotifService : NotificationListenerService() {
             .put("key", sbn.key)
         if (replyKey != null) json.put("replyKey", replyKey)
         icon(pkg, info)?.let { json.put("icon", it) }
+        markSent(sbn.key)
         PcLink.sendNotification(this, json)
         if (replyKey != null) startReplyPoller(applicationContext)
     }
@@ -251,6 +254,7 @@ class NookNotifService : NotificationListenerService() {
             .put("canDecline", decline != null)
             .put("canMute", canMute(ctx))
         icon(sbn.packageName, info)?.let { json.put("icon", it) }
+        markSent(sbn.key)
         PcLink.io.execute { PcLink.post(ctx, "/v1/notify", json.toString().toByteArray()) }
         startReplyPoller(ctx)
     }
@@ -313,7 +317,19 @@ class NookNotifService : NotificationListenerService() {
     }
 
     companion object {
-        private const val REPLY_TTL_MS = 6 * 3600_000L
+        /** Yanıtlanabilir bildirimin eylemi bu kadar süre saklanır (yoklama da en çok bu kadar sürer) */
+        private const val REPLY_TTL_MS = 30 * 60_000L
+        /** PC'de yazılıp bundan geç gelen yanıt gönderilmez (konuşma çoktan değişmiş olabilir) */
+        private const val REPLY_LATE_MS = 2 * 60_000L
+
+        /** PC'ye gönderilen bildirimlerin anahtarları (en yeni 200): yalnızca bunlar kalkınca PC'ye haber gider */
+        private val sentKeys = object : LinkedHashMap<String, Boolean>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 200
+        }
+
+        private fun markSent(key: String?) {
+            if (key != null) synchronized(sentKeys) { sentKeys[key] = true }
+        }
 
         private class ReplyTarget(val intent: PendingIntent, val inputs: Array<RemoteInput>, @Volatile var at: Long)
 
@@ -350,22 +366,39 @@ class NookNotifService : NotificationListenerService() {
          * PC'den gelen bildirim yanıtlarını uzun-yoklama (long-poll) ile bekler ve bildirimin kendi
          * RemoteInput PendingIntent'ini tetikleyerek mesajı gönderir.
          */
-        private fun startReplyPoller(ctx: Context) {
+        /** Yoklama sürsün mü: bekleyen yanıt, çalan arama ya da PC'den haber (PcPush) */
+        private fun pollWanted(ctx: Context) = replies.isNotEmpty() || call != null || PcPush.wanted(ctx)
+
+        fun startReplyPoller(ctx: Context) {
             if (!polling.compareAndSet(false, true)) return
             Thread {
                 try {
-                    while (replies.isNotEmpty() || call != null) {
+                    // PC'ye ulaşılamayınca bekleme 5 sn'den 5 dk'ya kadar artar (PC kapalıyken pil harcanmasın)
+                    var backoff = 5000L
+                    val prefs = PcLink.prefs(ctx)
+                    while (pollWanted(ctx)) {
                         val now = System.currentTimeMillis()
                         replies.entries.removeAll { now - it.value.at > REPLY_TTL_MS }
-                        if (replies.isEmpty() && call == null) break
-                        val res = PcLink.get(ctx, "/v1/notify/replies", 3000, 26_000)
+                        if (!pollWanted(ctx)) break
+                        // Alınanların sırası: PC bir sonraki yoklamada bunları siler (yolda kaybolan yanıt yeniden gelir)
+                        val after = prefs.getLong("replySeq", 0)
+                        val res = PcLink.get(ctx, "/v1/notify/replies?after=$after" + PcPush.query(ctx), 3000, 26_000)
                         if (res == null) {
-                            Thread.sleep(5000)
+                            Thread.sleep(backoff)
+                            backoff = minOf(backoff * 2, 5 * 60_000L)
                             continue
                         }
+                        backoff = 5000L
                         val arr = runCatching { JSONObject(res).optJSONArray("replies") }.getOrNull() ?: continue
+                        var last = after
                         for (i in 0 until arr.length()) {
                             val item = arr.optJSONObject(i) ?: continue
+                            val seq = item.optLong("seq", 0)
+                            // Eski PC sıra göndermez; gönderdiyse aynı yanıt iki kez işlenmesin
+                            if (seq != 0L && seq <= after) continue
+                            if (seq > last) last = seq
+                            // PC'den haber (Claude onayı, pano, telefonu bul, müzik)
+                            if (PcPush.handle(ctx, item)) continue
                             val act = item.optString("call")
                             if (act.isNotEmpty()) {
                                 callAction(ctx, item.optString("key"), act)
@@ -374,23 +407,42 @@ class NookNotifService : NotificationListenerService() {
                             val key = item.optString("replyKey")
                             val text = item.optString("text").trim()
                             if (key.isEmpty() || text.isEmpty()) continue
-                            sendRemoteReply(ctx, key, text)
+                            val at = item.optLong("at", 0)
+                            if (at > 0 && System.currentTimeMillis() - at > REPLY_LATE_MS) {
+                                reportReply(ctx, key, false, "Yanıt telefona geç ulaştı, gönderilmedi")
+                                continue
+                            }
+                            val error = sendRemoteReply(ctx, key, text)
+                            reportReply(ctx, key, error == null, error)
                         }
+                        if (last != after) prefs.edit().putLong("replySeq", last).apply()
                     }
                 } catch (_: Exception) {
                 } finally {
                     polling.set(false)
-                    if (replies.isNotEmpty() || call != null) startReplyPoller(ctx)
+                    if (pollWanted(ctx)) {
+                        // Beklenmedik hatada hemen dönüp pil yemesin
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ startReplyPoller(ctx) }, 5000)
+                    }
                 }
             }.apply { isDaemon = true; start() }
         }
 
-        private fun sendRemoteReply(ctx: Context, key: String, text: String) {
+        /** Yanıtın sonucu PC'ye (ada gönderilemediyse gösterebilsin); eski PC bilmez, yok sayar */
+        private fun reportReply(ctx: Context, key: String, ok: Boolean, error: String?) {
+            if (key == "test_ping") return
+            val body = JSONObject().put("replyKey", key).put("ok", ok)
+            if (error != null) body.put("error", error)
+            PcLink.io.execute { PcLink.post(ctx, "/v1/notify/reply-result", body.toString().toByteArray()) }
+        }
+
+        /** Gönderilemezse Türkçe hata metni, gönderildiyse null */
+        private fun sendRemoteReply(ctx: Context, key: String, text: String): String? {
             val chatTitle = key.substringAfter("|")
             val target = replies[key]
                 ?: replies.entries.firstOrNull { it.key.substringAfter("|").equals(chatTitle, ignoreCase = true) }?.value
-                ?: return
-            runCatching {
+                ?: return "Telefondaki bildirim artık yok: yanıtı telefondan gönder"
+            return runCatching {
                 val fillIn = Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                 val bundle = Bundle()
                 for (ri in target.inputs) bundle.putCharSequence(ri.resultKey, text)
@@ -407,7 +459,7 @@ class NookNotifService : NotificationListenerService() {
                     target.intent.send(ctx, 0, fillIn)
                 }
                 target.at = System.currentTimeMillis()
-            }
+            }.exceptionOrNull()?.let { "Uygulama yanıtı kabul etmedi (bildirim kapanmış olabilir)" }
         }
 
         /**

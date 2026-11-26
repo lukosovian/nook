@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence } from "motion/react";
-import { DEMO_PAIRING, findHost, getStatus, loadPairing, PcError, savePairing, type Pairing, type Status } from "./lib/pc";
+import { DEMO_PAIRING, findHost, getStatus, loadPairing, PcError, phoneClipboard, savePairing, sendToPcClipboard, wakePc, type Pairing, type Status } from "./lib/pc";
 import { native, onNative } from "./lib/native";
 import { ensureTunnel } from "./lib/diagnose";
 import { flush, pending } from "./lib/outbox";
@@ -171,6 +171,30 @@ export function App() {
       offResume();
     };
   }, [refresh]);
+
+  // Simgeye basılı tutunca çıkan kısayollar ve bildirimler: istenen ekranı aç ya da işi yap
+  useEffect(() => {
+    if (!pairing) return;
+    const take = () => {
+      const o = native?.takeOpen?.() ?? "";
+      if (o === "hum" || o === "claude" || o === "media") setScreen(o);
+      else if (o === "shot") setScreen("pc");
+      else if (o === "wake") void wakePc(pairing).then(() => say("PC'ye açılma sinyali gönderildi"), (e: unknown) => say(e instanceof Error ? e.message : "PC açılamadı"));
+      else if (o === "paste")
+        // Pano ancak uygulama öndeyken okunur: pencere odağı gelince
+        window.setTimeout(
+          () =>
+            void phoneClipboard()
+              .then((c) => c.read())
+              .then((t) => (t.trim() ? sendToPcClipboard(pairing, t).then(() => say("PC'nin panosuna gönderildi")) : say("Telefonun panosu boş")))
+              .catch(() => say("PC'ye gönderilemedi")),
+          400,
+        );
+    };
+    take();
+    return onNative("open", take);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pairing]);
 
   if (tour) return <TourScreen onDone={() => setTour(false)} />;
 

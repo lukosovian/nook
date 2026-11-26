@@ -18,6 +18,7 @@ import javax.crypto.spec.SecretKeySpec
  * Uygulama kapalıyken de PC'ye istek gönderebilmek için (bildirimler, paylaşılan dosyalar) web tarafındaki
  * pc.ts'nin Kotlin karşılığı. Eşleşme bilgisini web tarafı setPairing ile buraya da yazar.
  * İmza aynı: hex(HMAC-SHA256(anahtar, "{ts}\n{METHOD}\n{yol}\n" + gövde)) — bkz. src-tauri/src/remote.rs
+ * Başlık imzası da her istekte gider (PC gövdeyi okumadan doğrular; eski PC bu başlığı görmezden gelir).
  */
 object PcLink {
     private const val PREFS = "nook"
@@ -57,6 +58,24 @@ object PcLink {
         return hex(m.doFinal())
     }
 
+    /** x-nook-sig-head: hex(HMAC-SHA256(anahtar, "head\n{ts}\n{METHOD}\n{yol}\n{gövde uzunluğu}")) */
+    fun signHead(key: String, ts: String, method: String, path: String, len: Long): String =
+        hex(mac(key).doFinal("head\n$ts\n$method\n$path\n$len".toByteArray()))
+
+    /** Kullanıcıya gösterilecek Türkçe hata (ham Java iletisi değil) */
+    class NookError(message: String) : Exception(message)
+
+    /** Hatayı anlaşılır Türkçeye çevirir; bilinmeyen hatada `fallback` */
+    fun tr(e: Throwable, fallback: String): String = when (e) {
+        is NookError -> e.message ?: fallback
+        is java.net.SocketTimeoutException -> "PC yanıt vermedi: bağlantı çok yavaş ya da koptu. Yeniden dene."
+        is java.net.UnknownHostException, is java.net.ConnectException, is java.net.NoRouteToHostException -> "PC'ye ulaşılamadı. PC açık mı, telefon aynı ağda ya da Tailscale açık mı?"
+        is SecurityException -> "Dosyaya erişim izni yok"
+        is java.io.FileNotFoundException -> "Dosya açılamadı"
+        is java.io.IOException -> "$fallback: bağlantı yarıda kaldı. Yeniden dene."
+        else -> fallback
+    }
+
     /** Sırayla adresleri dener (son çalışan önce); başarılıysa yanıt gövdesi, olmazsa null */
     fun post(ctx: Context, path: String, body: ByteArray, type: String = "application/json", timeoutMs: Int = 3000): String? {
         val p = pairing(ctx) ?: return null
@@ -72,6 +91,7 @@ object PcLink {
                 c.setRequestProperty("content-type", type)
                 c.setRequestProperty("x-nook-ts", ts)
                 c.setRequestProperty("x-nook-sig", sign(p.key, ts, "POST", path, body))
+                c.setRequestProperty("x-nook-sig-head", signHead(p.key, ts, "POST", path, body.size.toLong()))
                 c.setFixedLengthStreamingMode(body.size)
                 c.outputStream.use { it.write(body) }
                 val code = c.responseCode
@@ -86,6 +106,45 @@ object PcLink {
         return null
     }
 
+    /**
+     * post gibi ama PC'nin hata iletisini de döner (kutucuklar, bildirim düğmeleri kullanıcıya söyleyebilsin):
+     * başarılıysa yanıt gövdesi; PC yanıt verip reddettiyse onun Türkçe iletisi; hiçbir adres yanıt vermezse
+     * "PC'ye ulaşılamadı". Eski PC'de olmayan uç (404) için "PC'deki Nook'u güncelle".
+     */
+    fun send(ctx: Context, path: String, body: ByteArray): Result<String> {
+        val p = pairing(ctx) ?: return Result.failure(NookError("Önce Nook Mobil'i PC'yle eşleştir"))
+        val order = listOfNotNull(p.lastHost) + p.hosts.filter { it != p.lastHost }
+        for (host in order) {
+            try {
+                val ts = System.currentTimeMillis().toString()
+                val c = URL("http://$host:${p.port}$path").openConnection() as HttpURLConnection
+                c.connectTimeout = 3000
+                c.readTimeout = 15000
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.setRequestProperty("content-type", "application/json")
+                c.setRequestProperty("x-nook-ts", ts)
+                c.setRequestProperty("x-nook-sig", sign(p.key, ts, "POST", path, body))
+                c.setRequestProperty("x-nook-sig-head", signHead(p.key, ts, "POST", path, body.size.toLong()))
+                c.setFixedLengthStreamingMode(body.size)
+                c.outputStream.use { it.write(body) }
+                val code = c.responseCode
+                val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+                c.disconnect()
+                if (code in 200..299) return Result.success(text)
+                val msg = when (code) {
+                    401 -> "PC eşleşmeyi tanımadı: Nook Mobil'de PC'yi yeniden ekle"
+                    404 -> "PC'deki Nook'u güncelle"
+                    else -> runCatching { JSONObject(text).getString("error") }.getOrDefault("PC hata verdi ($code)")
+                }
+                return Result.failure(NookError(msg))
+            } catch (e: Exception) {
+                // bu adres ulaşılamıyor, sıradakini dene
+            }
+        }
+        return Result.failure(NookError("PC'ye ulaşılamadı"))
+    }
+
     /** İmzalı GET; yanıt gövdesi ya da ulaşılamazsa null */
     fun get(ctx: Context, path: String, timeoutMs: Int = 3000, readTimeoutMs: Int = 8000): String? {
         val p = pairing(ctx) ?: return null
@@ -98,6 +157,7 @@ object PcLink {
                 c.readTimeout = readTimeoutMs
                 c.setRequestProperty("x-nook-ts", ts)
                 c.setRequestProperty("x-nook-sig", sign(p.key, ts, "GET", path, ByteArray(0)))
+                c.setRequestProperty("x-nook-sig-head", signHead(p.key, ts, "GET", path, 0))
                 val code = c.responseCode
                 val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
                 c.disconnect()
@@ -112,9 +172,9 @@ object PcLink {
 
     /** İmzalı GET'in gövdesini akışla okur (raftaki dosyayı indirmek): read(akış, boyut) */
     fun getStream(ctx: Context, path: String, read: (InputStream, Long) -> Unit) {
-        val p = pairing(ctx) ?: throw Exception("PC eşleşmemiş")
+        val p = pairing(ctx) ?: throw NookError("PC eşleşmemiş")
         val order = listOfNotNull(p.lastHost) + p.hosts.filter { it != p.lastHost }
-        var last: Exception = Exception("PC'ye ulaşılamadı")
+        var last: Exception = NookError("PC'ye ulaşılamadı")
         for (host in order) {
             val c = try {
                 val ts = System.currentTimeMillis().toString()
@@ -123,6 +183,7 @@ object PcLink {
                     readTimeout = 60000
                     setRequestProperty("x-nook-ts", ts)
                     setRequestProperty("x-nook-sig", sign(p.key, ts, "GET", path, ByteArray(0)))
+                    setRequestProperty("x-nook-sig-head", signHead(p.key, ts, "GET", path, 0))
                     connect()
                 }
             } catch (e: Exception) {
@@ -131,7 +192,7 @@ object PcLink {
             try {
                 val code = c.responseCode
                 if (code !in 200..299) {
-                    last = Exception(runCatching { JSONObject(c.errorStream.bufferedReader().readText()).getString("error") }.getOrDefault("PC hata verdi ($code)"))
+                    last = NookError(runCatching { JSONObject(c.errorStream.bufferedReader().readText()).getString("error") }.getOrDefault("PC hata verdi ($code)"))
                     continue
                 }
                 c.inputStream.use { read(it, c.contentLengthLong) }
@@ -172,6 +233,7 @@ object PcLink {
         c.setRequestProperty("content-type", "application/octet-stream")
         c.setRequestProperty("x-nook-ts", ts)
         c.setRequestProperty("x-nook-sig", sig)
+        c.setRequestProperty("x-nook-sig-head", signHead(p.key, ts, "POST", path, size))
         c.setFixedLengthStreamingMode(size)
         var sent = 0L
         c.outputStream.use { out ->
@@ -188,7 +250,7 @@ object PcLink {
         val code = c.responseCode
         val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         c.disconnect()
-        if (code !in 200..299) throw Exception(runCatching { JSONObject(text).getString("error") }.getOrDefault("PC hata verdi ($code)"))
+        if (code !in 200..299) throw NookError(runCatching { JSONObject(text).getString("error") }.getOrDefault("PC hata verdi ($code)"))
         return text
     }
 

@@ -514,7 +514,7 @@ function Detail({ item, actions }: { item: ArgusItem; actions?: React.ReactNode 
             </span>
           )}
           {item.kind && <span className="rounded-full bg-well px-1.5 py-px text-[10px] text-label-2">{item.kind}</span>}
-          {item.score != null && <span className="text-[10px] text-label-2">★ {item.score.toFixed(1)}</span>}
+          {item.score != null && <span className="text-[10px] text-label-2">★ {dec(item.score)}</span>}
         </div>
         <p className="truncate text-[10.5px] text-label-3">{meta}</p>
         {s?.next && <p className="truncate text-[10.5px] text-label-2">{tt("Sıradaki:")}{" "}{epLabel(s.next)}{s.next.name ? ` · ${s.next.name}` : ""}</p>}

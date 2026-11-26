@@ -8,7 +8,7 @@ import { ek, useNookName } from "../../lib/look";
 import { ACCENT, MiniNook, tintBg, tintText } from "../ui/primitives";
 import { Header, Over } from "./games/kit";
 import { Aim, Jump, Pairs, Whack } from "./games/MoreGames";
-import { tt } from "../../lib/i18n";
+import { tt, dec } from "../../lib/i18n";
 
 type Game = "catch" | "simon" | "whack" | "pairs" | "jump" | "aim";
 
@@ -137,7 +137,7 @@ function Catch({ onBack }: { onBack: () => void }) {
         right={
           <>
             <span style={{ color: tintText(ACCENT.pink) }}>{score}</span>
-            <span className="text-label-3">{(left / 1000).toFixed(1)}{" "}{tt("sn")}</span>
+            <span className="text-label-3">{dec(left / 1000)}{" "}{tt("sn")}</span>
           </>
         }
       />

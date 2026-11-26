@@ -48,6 +48,7 @@ import {
   triggerLabel,
   triggerMeta,
   TRIGGERS,
+  pickableTriggers,
   triggerId,
   WEEK,
   type Automation,
@@ -59,7 +60,7 @@ import { conflictOf, hotkeyTaken, useInstalledApps } from "../../lib/shortcuts";
 import { ShortcutInput } from "../../components/panels/SettingsPanel";
 import { useNook } from "../../store/nook";
 import { ACCENT, Segmented, tintBg, tintText, Toggle } from "../../components/ui/primitives";
-import { tt } from "../../lib/i18n";
+import { pct, tt } from "../../lib/i18n";
 import { studioGo } from "../../lib/studio";
 import { Btn, Page, PageHeader, Panel } from "../ui";
 
@@ -910,7 +911,7 @@ function TriggerEdit({ when, onChange }: { when: Trigger; onChange: (t: Trigger)
       <AnimatePresence>
         {picking && (
           <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="grid grid-cols-2 gap-1.5">
-            {TRIGGERS.map((t) => {
+            {pickableTriggers().map((t) => {
               const TIcon = DECK_ICONS[t.icon] ?? Zap;
               return (
                 <button
@@ -968,6 +969,20 @@ function TriggerEdit({ when, onChange }: { when: Trigger; onChange: (t: Trigger)
         </div>
       )}
       {when.kind === "app" && <AppTrigger name={when.name} onPick={(name) => onChange({ kind: "app", name })} />}
+      {when.kind === "rain" && (
+        <div className="flex gap-1">
+          {[30, 50, 70, 90].map((c) => (
+            <button
+              key={c}
+              onClick={() => onChange({ kind: "rain", chance: c })}
+              className="h-9 flex-1 rounded-[10px] border text-[12px] font-semibold tabular-nums"
+              style={when.chance === c ? { background: tintBg("#5ac8fa", 16), borderColor: tintBg("#5ac8fa", 45), color: tintText("#5ac8fa") } : { background: "rgb(255 255 255 / 0.03)", borderColor: "rgb(255 255 255 / 0.05)" }}
+            >
+              {pct(c)}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

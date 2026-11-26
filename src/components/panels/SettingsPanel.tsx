@@ -5,7 +5,7 @@ import { CLAUDE_MODELS } from "../../lib/anthropic";
 import { sttDelete, sttDownload, sttStatus, type SttStatus } from "../../lib/bridge";
 import { INVESTORS, refreshSupporters, REPO_URL, useSupporters } from "../../lib/supporters";
 import { EVENTS, subscribe, wakeEnroll, wakeEnrollReset, wakeEnrollSave, wakeForget, wakeStatus, type WakeHeard, type WakeStatus } from "../../lib/bridge";
-import { alarmRing, listMonitors, logDir, openPath, quickState, remoteControlSet, remoteInfo, remoteReset, remoteSet, remoteTestNotification, shieldOn, outsideFixFirewall, outsideInstallTailscale, outsideOpenTailscale, outsideStatus, wakeOutsideSet, wakeOutsideStatus, wolFix, wolStatus, type AudioOutput, type MonitorInfo, type OutsideStatus, type RemoteInfo, type WakeOutside, type WolStatus } from "../../lib/bridge";
+import { alarmRing, listMonitors, logDir, openPath, quickState, remoteControlSet, remoteInfo, remoteReset, remoteSet, remoteTestNotification, remoteFindPhone, shieldOn, outsideFixFirewall, outsideInstallTailscale, outsideOpenTailscale, outsideStatus, wakeOutsideSet, wakeOutsideStatus, wolFix, wolStatus, type AudioOutput, type MonitorInfo, type OutsideStatus, type RemoteInfo, type WakeOutside, type WolStatus } from "../../lib/bridge";
 import { autoLogonGuide, biosGuide, routerGuide, type Guide } from "../../lib/wakeGuide";
 import { syncFeeds } from "../../lib/ics";
 import { shortName } from "./ControlPanel";
@@ -32,6 +32,8 @@ import { playSfx, type Sfx } from "../../lib/sfx";
 import { activeScenes, SCENE_LIST, type SceneMode } from "../shield/catalog";
 import { conflictOf, duplicateOf, isFailed, prettyKeys, SHORTCUTS, spareShortcut, useInstalledApps, useShortcutFailures } from "../../lib/shortcuts";
 import { FeedbackSection } from "./FeedbackSection";
+import { useHasBattery } from "../../lib/batteryCare";
+import { usePhoneLink } from "../../hooks/usePhoneLink";
 
 const MONITOR_MODES: { id: Settings["monitorMode"]; label: string }[] = [
   { id: "primary", label: tt("Ana") },
@@ -243,8 +245,11 @@ export function CategoryBody({ id }: { id: CatId }) {
             <Row label={tt("Günün ilk açılışında özet")} hint={tt("Hava, takvim, yeni bölümler")} keys="sabah brifing günaydın günlük özet">
               <Toggle on={s.dailySummary} onChange={(v) => update({ dailySummary: v })} />
             </Row>
-            <Row label={tt("Nook'un günlüğü")} hint={tt("Gece günün mizahi bir özetini kendi ağzından yazar (Gemini ile)")} keys="günce diary gece özet">
+            <Row label={tt("Nook'un günlüğü")} hint={tt("Gece günün mizahi bir özetini kendi ağzından yazar (Gemini ya da Claude ile)")} keys="günce diary gece özet">
               <Toggle on={s.diary} onChange={(v) => update({ diary: v })} color={ACCENT.purple} />
+            </Row>
+            <Row label={tt("Haftalık günlük")} hint={tt("Pazar akşamı haftanı aynı üslupla özetler; Studio ana sayfasında Hafta sekmesinde")} keys="günce diary hafta haftalık pazar özet">
+              <Toggle on={s.weeklyDiary} onChange={(v) => update({ weeklyDiary: v })} color={ACCENT.purple} />
             </Row>
             <Row label={tt("Akşam Günü kapat kartı")} hint={tt("Akşam ada boştayken bugünün özeti, ruh hâlin ve yarına bir not; seçtiğin saatten sonra açılır")} keys="akşam gün sonu kapanış ruh hali mood yarına not">
               <div className="flex items-center gap-1.5">
@@ -386,6 +391,10 @@ export function CategoryBody({ id }: { id: CatId }) {
           <Row label={tt("Sistem uyarıları")} hint={tt("Uzun süre yüksek işlemci / bellek, dolan disk")} keys="cpu ram depolama sıcaklık">
             <Toggle on={s.sysAlerts} onChange={(v) => update({ sysAlerts: v })} color={ACCENT.orange} />
           </Row>
+          <Row label={tt("İnternet kesildi kapsülü")} hint={tt("Bağlantı kopunca kapalı adada süre sayar; gelince ne kadar kesik kaldığını ve ping'i söyler")} keys="wifi internet bağlantı ping kesinti">
+            <Toggle on={s.netCapsule} onChange={(v) => update({ netCapsule: v })} color={ACCENT.red} />
+          </Row>
+          <BatteryCareRows />
         </Section>
       );
     case "health":
@@ -484,6 +493,11 @@ export function CategoryBody({ id }: { id: CatId }) {
                 <Segmented id="weather-level" options={WEATHER_LEVEL} value={s.weatherLevel} onChange={(v) => update({ weatherLevel: v })} color={ACCENT.blue} />
               </Row>
             )}
+          </Section>
+          <Section title={tt("Kontrol")}>
+            <Row label={tt("Pencere düzenleri")} hint={tt("Kontrol › Eylemler'de: açık pencerelerin yerini kaydet, tek tıkla geri koy")} keys="pencere düzen yerleşim ekran window layout">
+              <Toggle on={s.winLayouts} onChange={(v) => update({ winLayouts: v })} color={ACCENT.blue} />
+            </Row>
           </Section>
           <Section title="Hum">
             <Row label={tt("Otomatik Hum")} hint={tt("Bilgisayarda çalan şarkıları arkada tanıyıp kaydeder; mikrofon kullanmaz")} keys="müzik şarkı tanıma shazam">
@@ -790,6 +804,7 @@ function PhoneSection() {
               ? tt("Telefondan bu PC'nin ekranını görüp fare ve klavyeyle kullanabilir, bilgisayarı kapatıp uyutabilirsin. Kontrol başlayınca adada görünür.")
               : tt("Kapalıyken telefon bu PC'nin ekranını göremez, ekran görüntüsü alamaz; bilgisayarı kapatamaz ve uyutamaz. Açınca eşleştirdiğin telefondan ekranı görüp fareyi ve klavyeyi kullanabilirsin.")}
           </p>
+          <PhoneExtras />
           <Fold title={tt("Bağlanmıyor mu?")} hint={tt("Güvenlik duvarı izni, Genel ağ")} keys="güvenlik duvarı firewall genel ağ özel ağ bağlanamıyor bulamıyor wifi kablosuz">
             <Row label={tt("Telefon bu PC'yi bulamıyor mu? Güvenlik duvarı engelliyor olabilir")}>
               {fw === "ok" ? (
@@ -832,6 +847,58 @@ function PhoneSection() {
         </>
       )}
     </Section>
+  );
+}
+
+/** PC'den telefona: telefonu bulma ve pili, Claude onayları, panodan gönderme (telefon güncel ve bağlıysa) */
+function PhoneExtras() {
+  const s = useNook((x) => x.settings);
+  const update = useNook((x) => x.updateSettings);
+  const link = usePhoneLink(5000);
+  const [find, setFind] = useState<"idle" | "busy" | "ok" | string>("idle");
+  useEffect(() => {
+    if (find !== "ok") return;
+    const t = window.setTimeout(() => setFind("idle"), 8000);
+    return () => window.clearTimeout(t);
+  }, [find]);
+  const canFind = !!link?.can.includes("find");
+  const bat = s.phoneBattery !== false ? link?.battery : null;
+  return (
+    <>
+      <Row label={tt("Telefonumu bul")} keys="telefon bul kayıp çal zil alarm sessiz pil şarj">
+        <span className="flex items-center gap-2">
+          {bat && <span className="text-[11px] tabular-nums text-label-2">{bat.charging ? tt("Pil {0} · şarjda", pct(bat.percent)) : tt("Pil {0}", pct(bat.percent))}</span>}
+          <TextButton
+            disabled={!canFind || find === "busy"}
+            onClick={() => {
+              setFind("busy");
+              remoteFindPhone().then(
+                () => setFind("ok"),
+                (e) => setFind(String(e)),
+              );
+            }}
+          >
+            {find === "ok" ? tt("Çalıyor…") : tt("Çal")}
+          </TextButton>
+        </span>
+      </Row>
+      <p className="-mt-0.5 pb-1 text-[10px] text-label-3">
+        {find !== "idle" && find !== "busy" && find !== "ok"
+          ? find
+          : canFind
+            ? tt("Telefon sessizde olsa da en yüksek sesle çalar; telefonda “Buldum”a basınca susar.")
+            : tt("Telefon şu an bağlı değil ya da Nook Mobil güncel değil.")}
+      </p>
+      <Row label={tt("Claude onayları telefona da gelsin")} keys="claude onay izin ver reddet bildirim telefon">
+        <Toggle on={s.phoneClaudeAsks !== false} onChange={(v) => update({ phoneClaudeAsks: v })} color={ACCENT.blue} />
+      </Row>
+      <Row label={tt("Panodan telefona gönder")} keys="pano kopyala yapıştır telefona gönder">
+        <Toggle on={s.phoneClipSend !== false} onChange={(v) => update({ phoneClipSend: v })} color={ACCENT.blue} />
+      </Row>
+      <Row label={tt("Telefonun pilini göster")} keys="pil şarj batarya telefon">
+        <Toggle on={s.phoneBattery !== false} onChange={(v) => update({ phoneBattery: v })} color={ACCENT.blue} />
+      </Row>
+    </>
   );
 }
 
@@ -1400,6 +1467,33 @@ function toTime(t: string): string {
 }
 
 /** Sessiz saatler: her gün bu aralıkta kartlar, hatırlatmalar ve sesler susar (store'daki isQuiet) */
+const BATTERY_HIGH: { id: number; label: string }[] = [70, 80, 90].map((n) => ({ id: n, label: pct(n) }));
+const BATTERY_LOW: { id: number; label: string }[] = [15, 20, 30].map((n) => ({ id: n, label: pct(n) }));
+
+/** Pil bakımı: yalnızca pili olan bilgisayarda görünür */
+function BatteryCareRows() {
+  const s = useNook((st) => st.settings);
+  const update = useNook((st) => st.updateSettings);
+  if (!useHasBattery()) return null;
+  return (
+    <>
+      <Row label={tt("Pil bakımı")} hint={tt("Şarjda üst sınıra gelince fişi çek, pilde alt sınıra inince şarja tak kartı; İstatistikler'de haftalık pil sağlığı")} keys="pil batarya şarj sağlık aşınma laptop">
+        <Toggle on={s.batteryCare} onChange={(v) => update({ batteryCare: v })} color={ACCENT.green} />
+      </Row>
+      {s.batteryCare && (
+        <>
+          <Row label={tt("Fişi çek")} hint={tt("Şarj bu seviyeye gelince")}>
+            <Segmented id="battery-high" options={BATTERY_HIGH} value={s.batteryHigh} onChange={(v) => update({ batteryHigh: v })} color={ACCENT.green} />
+          </Row>
+          <Row label={tt("Şarja tak")} hint={tt("Pil bu seviyeye inince")}>
+            <Segmented id="battery-low" options={BATTERY_LOW} value={s.batteryLow} onChange={(v) => update({ batteryLow: v })} color={ACCENT.red} />
+          </Row>
+        </>
+      )}
+    </>
+  );
+}
+
 function QuietHoursRow() {
   const q = useNook((st) => st.settings.quietHours) ?? DEFAULT_SETTINGS.quietHours!;
   const update = useNook((st) => st.updateSettings);
@@ -1572,6 +1666,12 @@ function ShortcutsSection() {
       <Row label={tt("Oyunda kısayolları kapat")} hint={tt("Tam ekran oyundayken Nook'un genel kısayolları tuşları oyundan çalmaz")} keys="oyun tam ekran hotkey">
         <Toggle on={s.shortcutsOffInGame ?? true} onChange={(v) => update({ shortcutsOffInGame: v })} />
       </Row>
+      <Row label={tt("Aramada eylem komutları")} hint={tt("Hızlı aramaya \"wifi kapat\", \"ses 30\", \"kilitle\" yazıp Enter'a basınca yapar")} keys="arama komut eylem wifi bluetooth ses parlaklık kilitle kapat">
+        <Toggle on={s.searchActions} onChange={(v) => update({ searchActions: v })} />
+      </Row>
+      <Row label={tt("Yeni otomasyon tetikleyicileri")} hint={tt("Otomasyonlarda odak başlayınca/bitince, takvim etkinliği başlayınca ve sabah yağmur ihtimali")} keys="otomasyon tetikleyici odak takvim yağmur hava">
+        <Toggle on={s.autoTriggersPlus} onChange={(v) => update({ autoTriggersPlus: v })} />
+      </Row>
       <p className="-mt-0.5 pb-1 text-[10px] text-label-3">{tt("Kısayolu değiştirmek için tıkla, yeni tuşlara bas. Kaldırılabilenleri Sil tuşu kaldırır. Bu tuşlar her programda Nook'a gider.")}</p>
     </Section>
   );
@@ -1597,6 +1697,9 @@ function ClipSection() {
           onChange={(v) => update({ clipIgnore: v.split(",").map((x) => x.trim().toLowerCase().replace(/\.exe$/, "")).filter(Boolean) })}
         />
       </Row>
+      <Row label={tt("Ekrandan yazı kopyala")} hint={tt("Kısayola basıp ekranda bir alan seç; içindeki yazı bu bilgisayarda okunur, panoya kopyalanır")} keys="ocr metin yazı tanıma ekran kopyala">
+        <Toggle on={s.ocr ?? true} onChange={(v) => update({ ocr: v })} color={ACCENT.purple} />
+      </Row>
       <Row label={tt("Ekrandan alınan renk")}>
         <div className="flex items-center gap-1.5">
           {s.colorFormat === "hex" && (
@@ -1606,6 +1709,9 @@ function ClipSection() {
           )}
           <Segmented id="color-format" options={COLOR_FORMATS} value={s.colorFormat} onChange={(v) => update({ colorFormat: v })} color={ACCENT.purple} />
         </div>
+      </Row>
+      <Row label={tt("Kopyadan hatırlatıcı öner")} hint={tt("Tarih ya da saat geçen kısa kopyalarda Pano'da \"Hatırlatıcı kur\" çıkar")} keys="pano hatırlatıcı tarih saat reminder">
+        <Toggle on={s.clipRemind} onChange={(v) => update({ clipRemind: v })} color={ACCENT.purple} />
       </Row>
       <Row label={tt("Karalama sekmesi dokunulmazsa temizlensin")}>
         <Segmented id="pad-clear" options={PAD_CLEAR} value={s.padClear} onChange={(v) => update({ padClear: v })} color={ACCENT.yellow} />
@@ -1774,6 +1880,9 @@ function CalendarSection() {
       <Row label={tt("Abone takvimde etkinlikten önce haber ver")}>
         <Segmented id="cal-remind" options={REMIND_EXT} value={s.calRemindExt} onChange={(v) => update({ calRemindExt: v })} color={ACCENT.blue} />
       </Row>
+      <Row label={tt("Toplantıya Katıl düğmesi")} hint={tt("Meet, Teams, Zoom ya da Webex bağlantılı etkinlikte: bağlantıyı açar, mikrofonu kapatıp bir saat sessize alır")} keys="toplantı meet teams zoom webex katıl görüşme">
+        <Toggle on={s.meetingJoin} onChange={(v) => update({ meetingJoin: v })} color={ACCENT.blue} />
+      </Row>
       <div className="space-y-1 py-1.5">
         <p className="text-[12px] text-label">{tt("Takvim aboneliği (Google, Outlook, iCloud)")}</p>
         <p className="text-[10px] leading-snug text-label-3">
@@ -1885,6 +1994,9 @@ function AiSection() {
       )}
       <Row label={tt("Adın")}>
         <TextInput value={s.userName} placeholder={tt("Nook sana nasıl hitap etsin?")} onChange={(v) => update({ userName: v })} />
+      </Row>
+      <Row label={tt("Sohbetten hatırlatıcı kur")} hint={tt("\"Cuma 10'da faturayı hatırlat\" deyince sohbette ve sesli komutta hatırlatıcı kurar")} keys="hatırlatıcı hatırlat reminder sohbet sesli komut">
+        <Toggle on={s.aiReminders} onChange={(v) => update({ aiReminders: v })} color={ACCENT.purple} />
       </Row>
       <div className="py-1.5">
         <div className="flex items-center justify-between">

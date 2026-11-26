@@ -23,7 +23,7 @@ pub struct AppVolume {
 #[tauri::command]
 pub async fn mixer_list() -> Vec<AppVolume> {
     #[cfg(windows)]
-    return imp::list().unwrap_or_default();
+    return tauri::async_runtime::spawn_blocking(|| imp::list().unwrap_or_default()).await.unwrap_or_default();
     #[cfg(not(windows))]
     Vec::new()
 }

@@ -25,6 +25,14 @@ pub fn alarm_ring(app: AppHandle, on: bool, sound: u8, preview: bool, shared: St
     imp::play(on, sound.min(10), !preview);
 }
 
+/// Ada yeniden yüklenince: çalan alarmı bilen sayfa gitti, ses ve Esc tutulu kalmasın
+pub fn reset(app: &AppHandle, shared: &Shared) {
+    if shared.alert.swap(false, Ordering::Relaxed) {
+        esc(app, false);
+        imp::play(false, 1, false);
+    }
+}
+
 fn esc(app: &AppHandle, on: bool) {
     let gs = app.global_shortcut();
     if !on {

@@ -1,10 +1,11 @@
 /**
  * Studio ana sayfasında Nook'un günlüğü: en yeni yazı, oklarla önceki günler; "Şimdi yaz" bugünü hemen yazar.
+ * "Hafta" sekmesinde haftalık günlükler (pazar akşamı yazılır).
  */
 import { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { BookOpen, ChevronLeft, ChevronRight, PenLine } from "lucide-react";
-import { writeDiary } from "../../lib/diary";
+import { diaryKey, weekKey, writeDiary, writeWeekDiary } from "../../lib/diary";
 import { normalizeColor, normalizeLook } from "../../lib/look";
 import { studioGo } from "../../lib/studio";
 import { dayKey, useNook } from "../../store/nook";
@@ -23,10 +24,23 @@ function dayLabel(day: string) {
   return new Date(yy, mm - 1, dd).toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" });
 }
 
+/** "23 Kasım haftası" */
+function weekLabel(week: string) {
+  if (week === weekKey()) return tt("Bu hafta");
+  const [yy, mm, dd] = week.split("-").map(Number);
+  return tt("{0} haftası", new Date(yy, mm - 1, dd).toLocaleDateString(locale(), { day: "numeric", month: "long" }));
+}
+
 export function DiaryCard({ delay = 0 }: { delay?: number }) {
-  const diary = useNook((s) => s.diary);
-  const on = useNook((s) => s.settings.diary);
-  const hasKey = useNook((s) => !!s.settings.geminiKey.trim());
+  const weeklyOn = useNook((s) => s.settings.weeklyDiary);
+  const [tab, setTab] = useState<"day" | "week">("day");
+  const week = weeklyOn && tab === "week";
+  const dayDiary = useNook((s) => s.diary);
+  const weekDiary = useNook((s) => s.weekDiary);
+  const diary = week ? weekDiary : dayDiary;
+  const dailyOn = useNook((s) => s.settings.diary);
+  const on = week || dailyOn;
+  const hasKey = useNook((s) => !!diaryKey(s.settings));
   const look = normalizeLook(useNook((s) => s.settings.look));
   const color = normalizeColor(useNook((s) => s.settings.faceColor));
   const days = Object.keys(diary).sort();
@@ -40,7 +54,7 @@ export function DiaryCard({ delay = 0 }: { delay?: number }) {
   const writeNow = async () => {
     setBusy(true);
     setFail(false);
-    const text = await writeDiary(dayKey()).catch(() => null);
+    const text = await (week ? writeWeekDiary(weekKey()) : writeDiary(dayKey())).catch(() => null);
     setBusy(false);
     if (text) setI(null);
     else setFail(true);
@@ -60,14 +74,32 @@ export function DiaryCard({ delay = 0 }: { delay?: number }) {
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-[15px] font-bold tracking-tight text-label">{tt("Nook'un günlüğü")}</h2>
-          <p className="truncate text-[11.5px] text-label-3">{day ? dayLabel(day) : tt("Her gece yazar")}</p>
+          <p className="truncate text-[11.5px] text-label-3">{day ? (week ? weekLabel(day) : dayLabel(day)) : week ? tt("Her pazar akşamı yazar") : tt("Her gece yazar")}</p>
         </div>
+        {weeklyOn && (
+          <div className="flex rounded-full bg-white/[0.05] p-0.5">
+            {(["day", "week"] as const).map((t) => (
+              <button
+                key={t}
+                onClick={() => {
+                  setTab(t);
+                  setI(null);
+                  setFail(false);
+                }}
+                className="h-6 rounded-full px-2.5 text-[11px] font-semibold transition-colors"
+                style={tab === t ? { background: tintBg(COLOR, 22), color: tintText(COLOR) } : { color: "var(--color-label-3)" }}
+              >
+                {t === "day" ? tt("Gün") : tt("Hafta")}
+              </button>
+            ))}
+          </div>
+        )}
         {days.length > 1 && (
           <div className="flex items-center">
-            <Nav disabled={idx <= 0} onClick={() => setI(idx - 1)} label={tt("Önceki gün")}>
+            <Nav disabled={idx <= 0} onClick={() => setI(idx - 1)} label={week ? tt("Önceki hafta") : tt("Önceki gün")}>
               <ChevronLeft size={15} />
             </Nav>
-            <Nav disabled={idx >= days.length - 1} onClick={() => setI(idx + 1 >= days.length - 1 ? null : idx + 1)} label={tt("Sonraki gün")}>
+            <Nav disabled={idx >= days.length - 1} onClick={() => setI(idx + 1 >= days.length - 1 ? null : idx + 1)} label={week ? tt("Sonraki hafta") : tt("Sonraki gün")}>
               <ChevronRight size={15} />
             </Nav>
           </div>
@@ -95,9 +127,11 @@ export function DiaryCard({ delay = 0 }: { delay?: number }) {
             <motion.p key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-[13px] leading-relaxed text-label-3">
               {!on
                 ? tt("Günlük kapalı. Ayarlar › Ada ve Nook'tan açabilirsin.")
-                : hasKey
-                  ? tt("Gece 22.30'dan sonra bugünü kendi ağzımdan günlüğüme yazacağım: hangi programlarda takıldın, ne izledin, suyu unuttun mu…")
-                  : tt("Günlük yazabilmem için Gemini anahtarı lazım.")}
+                : !hasKey
+                  ? tt("Günlük yazabilmem için Gemini ya da Claude anahtarı lazım.")
+                  : week
+                    ? tt("Pazar akşamı haftanı kendi ağzımdan özetleyeceğim: en dolu gün, odak, oyun, izlediklerin…")
+                    : tt("Gece 22.30'dan sonra bugünü kendi ağzımdan günlüğüme yazacağım: hangi programlarda takıldın, ne izledin, suyu unuttun mu…")}
             </motion.p>
           )}
         </AnimatePresence>
@@ -107,7 +141,7 @@ export function DiaryCard({ delay = 0 }: { delay?: number }) {
         <span className="flex h-9 w-9 items-center justify-center">
           <NookFigure look={look} color={color} size={30} expression={busy ? "writing" : "happy"} />
         </span>
-        {fail && <span className="min-w-0 flex-1 truncate text-[11px] text-label-3">{tt("Bugün için yazacak kadar veri yok ya da Gemini cevap vermedi")}</span>}
+        {fail && <span className="min-w-0 flex-1 truncate text-[11px] text-label-3">{week ? tt("Bu hafta için yazacak kadar veri yok ya da yapay zekâ cevap vermedi") : tt("Bugün için yazacak kadar veri yok ya da yapay zekâ cevap vermedi")}</span>}
         <span className="flex-1" />
         {on && hasKey ? (
           <button
@@ -117,7 +151,7 @@ export function DiaryCard({ delay = 0 }: { delay?: number }) {
             style={{ background: tintBg(COLOR, 14), borderColor: tintBg(COLOR, 36), color: tintText(COLOR) }}
           >
             <PenLine size={13} strokeWidth={2.4} />
-            {busy ? tt("Yazıyorum…") : diary[dayKey()] ? tt("Bugünü yeniden yaz") : tt("Bugünü şimdi yaz")}
+            {busy ? tt("Yazıyorum…") : week ? (diary[weekKey()] ? tt("Haftayı yeniden yaz") : tt("Haftayı şimdi yaz")) : diary[dayKey()] ? tt("Bugünü yeniden yaz") : tt("Bugünü şimdi yaz")}
           </button>
         ) : (
           !hasKey && (

@@ -6,8 +6,13 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 /// Dosyayı varsayılan uygulamasıyla, kısayolu (.lnk) ya da URL'yi açar.
-#[tauri::command(async)]
-pub fn open_path(path: String) -> Result<(), String> {
+#[tauri::command]
+pub async fn open_path(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_path_now(path)).await.map_err(|e| e.to_string())?
+}
+
+/// open_path'in bekleyen hâli (Rust içinden)
+pub fn open_path_now(path: String) -> Result<(), String> {
     #[cfg(windows)]
     {
         // Açma saniyeler sürebilir (antivirüs taraması, ağ yolu): kendi iş parçacığında, kabuğun
@@ -131,6 +136,10 @@ pub async fn save_text(path: String, text: String) -> Result<(), String> {
 /// Takvim aboneliği (.ics): Google/Outlook'un "gizli adres"i. Yalnızca https (webcal → https).
 #[tauri::command]
 pub async fn fetch_text(url: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_text_now(url)).await.map_err(|e| e.to_string())?
+}
+
+fn fetch_text_now(url: String) -> Result<String, String> {
     use std::io::Read;
     let url = url.trim();
     let url = match url.strip_prefix("webcal://") {
@@ -206,6 +215,10 @@ mod imp {
 /// Nook bununla YouTube Music'te ya da YouTube'da şarkıyı doğrudan açar.
 #[tauri::command]
 pub async fn music_find(query: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || music_find_now(query)).await.map_err(|e| e.to_string())?
+}
+
+fn music_find_now(query: String) -> Result<Option<String>, String> {
     let url = format!(
         "https://www.youtube.com/results?search_query={}&sp=EgIQAQ%3D%3D",
         query.trim().bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>()

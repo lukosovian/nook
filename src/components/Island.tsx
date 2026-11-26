@@ -25,7 +25,7 @@ import { Fishing } from "./outings/Fishing";
 import { ContextMenu } from "./overlays/ContextMenu";
 import { DownloadMini } from "./overlays/DownloadMini";
 import { EventMini, StopwatchMini } from "./overlays/TimeMini";
-import { ClaudeCapsule, UpdateCapsule, FishCapsule, FocusCapsule, InfoCapsule, MusicCapsule, SleepCapsule, SplitBubble, TAB_OF, useCapsule } from "./overlays/Capsules";
+import { ClaudeCapsule, UpdateCapsule, FishCapsule, FocusCapsule, InfoCapsule, MusicCapsule, OfflineCapsule, SleepCapsule, SplitBubble, TAB_OF, useCapsule } from "./overlays/Capsules";
 import { Campfire } from "./outings/Campfire";
 import { ListenMini } from "./overlays/ListenMini";
 import { MoveFx } from "./overlays/MoveFx";
@@ -226,7 +226,13 @@ export function Island() {
   }, [bigOn, big]);
   useEffect(() => {
     if (!bigOn) return;
-    const key = (e: KeyboardEvent) => e.key === "Escape" && exitBig();
+    const key = (e: KeyboardEvent) => {
+      // Menü, kısayol kaydı gibi Esc'i kendisi kullananlar tam ekrandan çıkarmasın; yazı alanında Esc önce alandan çıkar
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return t.blur();
+      exitBig();
+    };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [bigOn]);
@@ -393,6 +399,7 @@ export function Island() {
             {cap?.kind === "event" && <EventMini key="event" />}
             {cap?.kind === "watch" && <StopwatchMini key="watch" />}
             {cap?.kind === "listen" && <ListenMini key="listen" />}
+            {cap?.kind === "offline" && <OfflineCapsule key="offline" />}
             {cap?.kind === "sleep" && <SleepCapsule key="sleep" />}
             {cap?.kind === "info" && <InfoCapsule key="info" />}
             {cap?.kind === "camp" && <Campfire key="camp" width={width} height={height} />}

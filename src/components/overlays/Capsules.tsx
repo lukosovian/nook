@@ -9,7 +9,7 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { motion, useAnimationFrame } from "motion/react";
-import { ArrowDown, CalendarClock, Coffee, Mic, Moon, Pause, Sun, Target, Terminal, Timer } from "lucide-react";
+import { ArrowDown, CalendarClock, Coffee, Mic, Moon, Pause, Sun, Target, Terminal, Timer, WifiOff } from "lucide-react";
 import { useClaude, CLAUDE_COLOR } from "../../lib/claude";
 import { mmss, remaining } from "../../lib/focus";
 import { swElapsed } from "../../lib/stopwatch";
@@ -20,8 +20,9 @@ import { useEventSoon } from "./TimeMini";
 import { locale, pct, tt } from "../../lib/i18n";
 import { useUpdate } from "../../lib/update";
 import { resolveUpdateAnim, UpdateBody } from "./UpdateAnims";
+import { downText, useNetDrop } from "../../lib/netDrop";
 
-export type CapsuleKind = "update" | "listen" | "download" | "focus" | "claude" | "event" | "watch" | "music" | "fish" | "camp" | "sleep" | "info";
+export type CapsuleKind = "update" | "listen" | "offline" | "download" | "focus" | "claude" | "event" | "watch" | "music" | "fish" | "camp" | "sleep" | "info";
 
 export interface Capsule {
   kind: CapsuleKind;
@@ -36,6 +37,7 @@ export interface Capsule {
 const SHAPE: Record<CapsuleKind, Omit<Capsule, "kind" | "second">> = {
   update: { width: 300, height: 40, nook: { x: 26, scale: 1.1 } },
   listen: { width: 200, height: 34, nook: { x: 100, scale: 1 } },
+  offline: { width: 196, height: 34, nook: { x: 22, scale: 0.95 } },
   download: { width: 200, height: 34, nook: { x: 100, scale: 1 } },
   event: { width: 200, height: 34, nook: { x: 100, scale: 1 } },
   watch: { width: 200, height: 34, nook: { x: 100, scale: 1 } },
@@ -55,6 +57,7 @@ export const TAB_OF: Partial<Record<CapsuleKind, Tab>> = { focus: "focus", claud
 export function useCapsule(collapsed: boolean): Capsule | null {
   const updating = useUpdate((u) => u.progress !== null);
   const listening = useNook((s) => s.listening);
+  const offline = useNook((s) => !s.online && s.settings.netCapsule);
   const downloading = useNook((s) => s.downloads.length > 0);
   const focusing = useNook((s) => !!s.focus);
   const timing = useNook((s) => !!s.stopwatch);
@@ -74,6 +77,7 @@ export function useCapsule(collapsed: boolean): Capsule | null {
   const on = (k: CapsuleKind) => !cfg.off.includes(k);
   const active: CapsuleKind[] = [];
   if (listening) active.push("listen");
+  if (offline) active.push("offline");
   if (downloading) active.push("download");
   if (focusing) active.push("focus");
   if (claudeWorking) active.push("claude");
@@ -281,6 +285,21 @@ export function UpdateCapsule() {
   );
 }
 
+/** İnternet yok: kırmızı simge, "Bağlantı yok" ve kopuk geçen süre */
+export function OfflineCapsule() {
+  const since = useNetDrop((n) => n.since);
+  const now = useNow(1000);
+  return (
+    <motion.div className="pointer-events-none absolute inset-0" {...appear}>
+      <div className="absolute left-[40px] right-3 top-1/2 flex -translate-y-1/2 items-center justify-end gap-1.5 tabular-nums">
+        <WifiOff size={11} strokeWidth={2.6} className="shrink-0" style={{ color: tintText(ACCENT.red) }} />
+        <span className="truncate text-[11px] font-bold text-label">{tt("Bağlantı yok")}</span>
+        {since !== null && <span className="shrink-0 text-[10.5px] font-semibold" style={{ color: tintText(ACCENT.red) }}>· {downText(now - since)}</span>}
+      </div>
+    </motion.div>
+  );
+}
+
 /** Uyku: Nook'un yanında yukarı süzülen "z"ler */
 export function SleepCapsule() {
   return (
@@ -350,8 +369,14 @@ export function InfoCapsule() {
 function useNow(ms: number) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), ms);
-    return () => window.clearInterval(t);
+    // Adımın tam katlarında yenilenir (10 sn'de birken dakika değişimi gecikmesin)
+    let t = 0;
+    const tick = () => {
+      setNow(Date.now());
+      t = window.setTimeout(tick, ms - (Date.now() % ms) + 20);
+    };
+    t = window.setTimeout(tick, ms - (Date.now() % ms) + 20);
+    return () => window.clearTimeout(t);
   }, [ms]);
   return now;
 }
@@ -449,6 +474,8 @@ function BubbleBody({ kind, size }: { kind: CapsuleKind; size: number }) {
       return ring(0.5, ACCENT.yellow, <CalendarClock size={11} strokeWidth={2.8} />);
     case "listen":
       return ring(1, ACCENT.orange, <Mic size={11} strokeWidth={3} />);
+    case "offline":
+      return ring(1, ACCENT.red, <WifiOff size={11} strokeWidth={2.8} />);
     default:
       return null;
   }

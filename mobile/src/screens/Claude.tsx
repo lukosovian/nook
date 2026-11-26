@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowUp, Check, FileCode2, Terminal, X } from "lucide-react";
-import { cached, claudeDecide, claudeSend, getClaude, type ClaudeAskInfo, type ClaudeInfo, type ClaudeQuestionInfo, type ClaudeSessionInfo, type ClaudeWindow, type Pairing } from "../lib/pc";
+import { cached, claudeDecide, claudeSend, getClaude, type ClaudeAskInfo, type ClaudeInfo, type ClaudeQuestionInfo, type ClaudeSessionInfo, type ClaudeWindow, type Pairing, type Status } from "../lib/pc";
 import { errText, tintBg, tintText, TopBar, useBackButton, useToast } from "../ui";
 import type { Conn } from "../App";
 
@@ -35,7 +35,7 @@ function resetIn(w: ClaudeWindow) {
  * değilken Claude bir komut için izin isterse buradan izin verilir ya da reddedilir; soru sorarsa
  * buradan cevaplanır. PC kapalıyken son görülen durum gösterilir.
  */
-export function ClaudeScreen({ pairing, conn, onBack }: { pairing: Pairing; conn: Conn; onBack: () => void }) {
+export function ClaudeScreen({ pairing, status, conn, onBack }: { pairing: Pairing; status: Status | null; conn: Conn; onBack: () => void }) {
   useBackButton(onBack);
   const online = conn === "online";
   const [toast, say] = useToast();
@@ -94,6 +94,9 @@ export function ClaudeScreen({ pairing, conn, onBack }: { pairing: Pairing; conn
         <Note>PC'de Nook › Claude bölümünden “Bağlan”a bas; sonra açtığın Claude Code oturumları burada görünür.</Note>
       ) : null}
       {!online && <p className="-mt-1 px-1 text-[12px] text-label-3">PC'ye ulaşılamıyor; son görülen durum. Onaylar PC açıkken verilebilir.</p>}
+      {online && status?.control === false && (
+        <Note>Claude'a telefondan yazmak ve “Her zaman” izni vermek için PC'de Nook Studio › Ayarlar › Telefon › “Telefondan uzaktan kontrol”ü aç. İzin ver ve Reddet her zaman çalışır.</Note>
+      )}
 
       {info?.plan && (info.plan.fiveHour || info.plan.sevenDay) && (
         <section className="grid grid-cols-2 gap-2.5">

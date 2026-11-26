@@ -29,6 +29,14 @@ interface NookNativeApi {
   /** Gelen aramayı PC'den sessize alma izni (Rahatsız Etmeyin erişimi; eski uygulama sürümlerinde yok) */
   callMuteAccess?(): boolean;
   openCallMuteAccess?(): void;
+  /** Nook Mobil'in kendi bildirimleri (su hatırlatması) açık mı; izni sor; bildirim ayarları (eski uygulama sürümlerinde yok) */
+  notifyEnabled?(): boolean;
+  askNotify?(): void;
+  openNotifySettings?(): void;
+  /** Uygulamanın simgesi: "data:image/png;base64,…" ya da "" (eski uygulama sürümlerinde yok) */
+  appIcon?(pkg: string): string;
+  /** Simge kısayolu / bildirimden istenen: hum, paste, shot, wake, claude, media; yoksa "" (eski uygulama sürümlerinde yok) */
+  takeOpen?(): string;
   peekShare(): string;
   clearShare(): void;
   uploadShared(host: string): void;

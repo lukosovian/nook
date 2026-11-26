@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { File, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Folder, Pin, Plus, X, type LucideIcon } from "lucide-react";
-import { cached, getShelf, removeShelf, shelfImage, type Pairing, type ShelfItem } from "../lib/pc";
+import { cached, cachedShelfThumb, getShelf, removeShelf, shelfThumb, type Pairing, type ShelfItem } from "../lib/pc";
 import { native, onNative } from "../lib/native";
 import { errText, tintBg, tintText, TopBar, useBackButton, useToast } from "../ui";
 import type { Conn } from "../App";
@@ -145,23 +145,20 @@ export function ShelfScreen({ pairing, conn, onBack }: { pairing: Pairing; conn:
 
 /** Görselse küçük resmi, değilse dosya türünün simgesi */
 function Thumb({ pairing, item, online }: { pairing: Pairing; item: ShelfItem; online: boolean }) {
-  const [src, setSrc] = useState<string | null>(null);
+  // Önbellekteki küçük resim hemen (PC kapalıyken de); yoksa PC'den istenir
+  const [src, setSrc] = useState<string | null>(() => (item.isImage ? cachedShelfThumb(item) : null));
   useEffect(() => {
-    // Çok büyük görseller küçük resim için indirilmez
-    if (!item.isImage || !online || item.size > 8 * 1024 * 1024) return;
-    let url: string | null = null;
+    if (!item.isImage || !online) return;
     let alive = true;
-    void shelfImage(pairing, item.id)
-      .then((u) => {
-        url = u;
-        if (alive) setSrc(u);
-      })
+    void shelfThumb(pairing, item)
+      .then((u) => alive && setSrc(u))
       .catch(() => {});
     return () => {
       alive = false;
-      if (url) URL.revokeObjectURL(url);
     };
-  }, [pairing, item.id, item.isImage, item.size, online]);
+    // Liste her tazelendiğinde öğe nesnesi yenilenir: yalnızca dosya değişince yeniden bakılır
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pairing, item.id, item.size, item.addedAt, item.isImage, online]);
   const Icon = iconOf(item);
   return src ? (
     <img src={src} alt="" className="h-11 w-11 shrink-0 rounded-xl object-cover" />

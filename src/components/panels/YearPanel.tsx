@@ -3,7 +3,7 @@ import { Clock, Droplet, Gamepad2, Heart, Music, Target } from "lucide-react";
 import { isPrimary } from "../../lib/bridge";
 import { emptyYear, useNook, type YearStats } from "../../store/nook";
 import { ACCENT } from "../ui/primitives";
-import { tt } from "../../lib/i18n";
+import { locale, tt } from "../../lib/i18n";
 
 const COLOR = ACCENT.yellow;
 
@@ -63,7 +63,7 @@ export function useYearSlides() {
         extra: (
           <p className="text-[11px] text-label-2">
             {tt("{0} gün buradaydın · en uzun seri {1} gün", y.days.length, streak)}
-            {since && <span className="block text-[10px] text-label-3">{tt("Kayıt {0} tarihinden beri tutuluyor", new Date(`${since}T12:00:00`).toLocaleDateString("tr-TR", { day: "numeric", month: "long" }))}</span>}
+            {since && <span className="block text-[10px] text-label-3">{tt("Kayıt {0} tarihinden beri tutuluyor", new Date(`${since}T12:00:00`).toLocaleDateString(locale(), { day: "numeric", month: "long" }))}</span>}
           </p>
         ),
       },

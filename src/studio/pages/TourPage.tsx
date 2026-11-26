@@ -42,6 +42,8 @@ export function TourPage({ arg }: { arg: string | null }) {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      // Alt+← / → Studio'nun geri / ileri tuşu
+      if (e.altKey) return;
       if (e.key === "ArrowRight") setI((x) => Math.min(steps.length - 1, x + 1));
       else if (e.key === "ArrowLeft") setI((x) => Math.max(0, x - 1));
       else return;

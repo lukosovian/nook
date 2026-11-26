@@ -36,7 +36,7 @@ import { copyText, openPath } from "../../lib/bridge";
 import { REPO_URL } from "../../lib/supporters";
 import { ACCENT, tintBg, tintText } from "../ui/primitives";
 import { SettingsLook } from "./SettingsPanel";
-import { isTurkish, tt } from "../../lib/i18n";
+import { locale, tt } from "../../lib/i18n";
 
 export function FeedbackSection() {
   const look = useContext(SettingsLook);
@@ -476,7 +476,7 @@ function IssueCard({ issue }: { issue: FeedbackIssue }) {
   const isOpen = issue.state === "open";
   const isBug = issue.kind === "bug";
 
-  const dateStr = new Date(issue.createdAt).toLocaleDateString(isTurkish ? "tr-TR" : "en-US", {
+  const dateStr = new Date(issue.createdAt).toLocaleDateString(locale(), {
     day: "numeric",
     month: "short",
   });
@@ -597,7 +597,7 @@ function IssueCard({ issue }: { issue: FeedbackIssue }) {
                           {c.avatar && <img src={c.avatar} alt={c.author} className="h-3.5 w-3.5 rounded-full" />}
                           {c.author}
                         </span>
-                        <span>{new Date(c.createdAt).toLocaleDateString()}</span>
+                        <span>{new Date(c.createdAt).toLocaleDateString(locale())}</span>
                       </div>
                       <p className="text-[11.5px] leading-relaxed text-label-2 whitespace-pre-wrap">{c.body}</p>
                     </div>

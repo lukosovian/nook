@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { motion } from "motion/react";
-import { ClipboardPaste, QrCode } from "lucide-react";
+import { ChevronRight, ClipboardPaste, QrCode } from "lucide-react";
 import { isTauri } from "@tauri-apps/api/core";
-import { Orb } from "../Orb";
 import { getStatus, parsePairUrl, PcError, type Pairing } from "../lib/pc";
+import { MyNook } from "../ui";
+
+const STEPS = ["Studio", "Telefon", "Okut"];
 
 /** İlk açılış: PC'deki Ayarlar › Telefon'daki QR kodu okut. */
 export function PairScreen({ onPaired }: { onPaired: (p: Pairing) => void }) {
@@ -54,14 +56,26 @@ export function PairScreen({ onPaired }: { onPaired: (p: Pairing) => void }) {
   return (
     <div className="safe flex min-h-screen flex-col items-center px-6">
       <div className="flex flex-1 flex-col items-center justify-center gap-6 text-center">
-        <Orb size={112} mood={busy ? "happy" : "idle"} />
+        <ScanFrame busy={busy} />
         <div>
           <h1 className="font-round text-[28px] font-extrabold tracking-tight">Merhaba!</h1>
           <p className="mt-2 text-[14px] leading-relaxed text-label-2">
-            Bilgisayarındaki Nook'ta <b className="text-label">Studio › Ayarlar › Telefon</b>'u aç,
+            PC'deki Nook'ta <b className="text-label">Studio › Ayarlar › Telefon</b>'u aç,
             <br />
             köprüyü aç ve <b className="text-label">Eşleştirme kodu</b>'na bas.
           </p>
+        </div>
+        {/* Üç adım: PC'de Studio, Telefon sayfası, buradan okut */}
+        <div className="flex items-center gap-1 text-[12.5px] font-semibold">
+          {STEPS.map((t, i) => (
+            <span key={t} className="flex items-center gap-1">
+              {i > 0 && <ChevronRight size={14} className="text-label-3" />}
+              <span className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 ${i === 2 ? "bg-white/12 text-label" : "bg-well text-label-3"}`}>
+                <span className={`flex h-4 w-4 items-center justify-center rounded-full font-mono text-[10px] ${i === 2 ? "bg-label text-black" : "bg-well-hi"}`}>{i + 1}</span>
+                {t}
+              </span>
+            </span>
+          ))}
         </div>
       </div>
 
@@ -75,7 +89,7 @@ export function PairScreen({ onPaired }: { onPaired: (p: Pairing) => void }) {
               placeholder="nook://pair?…"
               className="min-w-0 flex-1 rounded-2xl bg-card px-4 py-3.5 text-[14px] text-label outline-none placeholder:text-label-3"
             />
-            <motion.button whileTap={{ scale: 0.95 }} disabled={busy} onClick={() => void tryPair(text)} className="rounded-2xl bg-blue px-5 font-semibold text-white disabled:opacity-50">
+            <motion.button whileTap={{ scale: 0.95 }} disabled={busy} onClick={() => void tryPair(text)} className="rounded-2xl bg-label px-5 font-semibold text-[#111] disabled:opacity-50">
               Bağlan
             </motion.button>
           </div>
@@ -84,10 +98,10 @@ export function PairScreen({ onPaired }: { onPaired: (p: Pairing) => void }) {
             whileTap={{ scale: 0.97 }}
             disabled={busy}
             onClick={() => void scanQr()}
-            className="flex items-center justify-center gap-2.5 rounded-3xl bg-blue py-4 text-[16px] font-semibold text-white disabled:opacity-50"
+            className="flex items-center justify-center gap-2.5 rounded-3xl bg-label py-4 text-[16px] font-semibold text-[#111] disabled:opacity-50"
           >
             <QrCode size={20} strokeWidth={2.4} />
-            {busy ? "Bağlanıyor…" : "PC ekle: kodu okut"}
+            {busy ? "Bağlanıyor…" : "Kamerayı aç"}
           </motion.button>
         )}
         {isTauri() && (
@@ -96,6 +110,34 @@ export function PairScreen({ onPaired }: { onPaired: (p: Pairing) => void }) {
             {manual ? "Kamerayla okut" : "Kodu elle yapıştır"}
           </button>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** Köşeli koyu tarama çerçevesi; Nook üst kenarından bakar */
+function ScanFrame({ busy }: { busy: boolean }) {
+  const corner = "absolute h-7 w-7 border-label";
+  return (
+    <div className="relative mt-12 h-[180px] w-[180px]">
+      <div className="absolute -top-[52px] left-1/2 -ml-[38px]">
+        <MyNook size={76} expression={busy ? "happy" : "idle"} />
+      </div>
+      <div
+        className="absolute inset-0 overflow-hidden rounded-[28px] border border-edge"
+        style={{ background: "repeating-linear-gradient(0deg, rgb(255 255 255 / 0.025) 0 6px, transparent 6px 12px), #0b0b0d" }}
+      >
+        <QrCode size={64} strokeWidth={1.3} className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-white/10" />
+        <motion.span
+          className="absolute inset-x-6 h-px"
+          style={{ background: "linear-gradient(90deg, transparent, rgb(255 255 255 / 0.55), transparent)" }}
+          animate={{ top: ["18%", "82%", "18%"] }}
+          transition={{ duration: 3.2, repeat: Infinity, ease: "easeInOut" }}
+        />
+        <span className={`${corner} left-3 top-3 rounded-tl-[12px] border-l-2 border-t-2`} />
+        <span className={`${corner} right-3 top-3 rounded-tr-[12px] border-r-2 border-t-2`} />
+        <span className={`${corner} bottom-3 left-3 rounded-bl-[12px] border-b-2 border-l-2`} />
+        <span className={`${corner} bottom-3 right-3 rounded-br-[12px] border-b-2 border-r-2`} />
       </div>
     </div>
   );

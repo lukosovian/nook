@@ -1,12 +1,15 @@
 /**
  * Nook'un günlüğü: gün boyu hangi uygulamada ne kadar kalındığı, imlecin ne kadar yol aldığı, kablosuz
  * farenin pili, Argus'ta izlenenler, müzik, su, odak… toplanır; gece (22:30'dan sonra) ya da ertesi günün
- * ilk açılışında Gemini, Nook'un ağzından 3-4 cümlelik mizahi bir günlük yazar. Adada kart, Studio ana
- * sayfası, günün özeti ve Nook Mobil'de görünür.
+ * ilk açılışında Gemini (Claude seçiliyse Claude), Nook'un ağzından 3-4 cümlelik mizahi bir günlük yazar. Adada
+ * kart, Studio ana sayfası, günün özeti ve Nook Mobil'de görünür. Pazar akşamı (ya da sonraki ilk açılışta)
+ * aynı üslupla haftanın günlüğü de yazılır.
  */
 import { useEffect } from "react";
 import { foregroundApp, isPrimary, mouseTravel } from "./bridge";
 import { generateOnce, pickQuickModel } from "./ai";
+import { claudeAsk } from "./assist";
+import { claudeOnce } from "./anthropic";
 import { modelsFor } from "../hooks/useGemini";
 import { useArgus } from "./argus";
 import { nookName } from "./look";
@@ -118,12 +121,42 @@ function facts(day: string): string | null {
 
 let writing = false;
 
-/** O günün günlüğünü yazar (Gemini anahtarı ve yeterli veri yoksa null) */
-export async function writeDiary(day: string): Promise<string | null> {
+/** Günlük yazabilecek bir zekâ var mı: Claude seçili ve anahtarlıysa Claude, değilse Gemini anahtarı */
+export const diaryKey = (s = useNook.getState().settings) => (s.aiProvider === "claude" && s.claudeKey.trim()) || s.geminiKey.trim();
+
+/** Seçili zekâyla tek seferlik yazı: Claude (seçiliyse), değilse Gemini'nin hızlı ve sohbet modeli */
+async function compose(prompt: string, system: string, what: string): Promise<string | null> {
+  const clean = (t: string) => t.trim().replace(/^["“]|["”]$/g, "");
+  const claude = claudeAsk();
+  if (claude) {
+    try {
+      return clean(await claudeOnce(claude.key, claude.model, prompt, system)) || null;
+    } catch (e) {
+      note(`${what} claude: ${(e as Error).message}`);
+      return null;
+    }
+  }
   const s = useNook.getState();
   const key = s.settings.geminiKey.trim();
+  if (!key) return null;
+  const quick = pickQuickModel(await modelsFor(key).catch(() => []));
+  const models = [...new Set([quick, s.settings.aiModel].filter(Boolean) as string[])];
+  for (const model of models) {
+    try {
+      const text = clean(await generateOnce(key, model, [{ text: prompt }], system));
+      if (text) return text;
+    } catch (e) {
+      note(`${what} ${model}: ${(e as Error).message}`);
+    }
+  }
+  return null;
+}
+
+/** O günün günlüğünü yazar (yapay zekâ anahtarı ve yeterli veri yoksa null) */
+export async function writeDiary(day: string): Promise<string | null> {
+  const s = useNook.getState();
   const data = facts(day);
-  if (!key || !data || writing) return null;
+  if (!diaryKey() || !data || writing) return null;
   writing = true;
   try {
     const name = nookName();
@@ -137,22 +170,80 @@ export async function writeDiary(day: string): Promise<string | null> {
       "Hafif takılabilirsin ama kırıcı olma; iyi bir şey yaptıysa (su içtiyse, odaklandıysa) takdir et. Başlık, tarih, emoji ya da tırnak ekleme; düz paragraf yaz.",
       `Örnek ton: "Bugün Luko saatlerce tasarım yaptı, farenin pilini %7'ye kadar sömürdü, araya bir bölüm Mehmed sıkıştırdı; neyse ki suyu unutmadı."`,
     ].join(" ");
-    const quick = pickQuickModel(await modelsFor(key).catch(() => []));
-    const models = [...new Set([quick, s.settings.aiModel].filter(Boolean) as string[])];
-    for (const model of models) {
-      try {
-        const text = (await generateOnce(key, model, [{ text: `${when === "bugün" ? "Bugünün" : "Dünün"} verileri:\n${data}` }], system)).trim().replace(/^["“]|["”]$/g, "");
-        if (!text) continue;
-        useNook.getState().setDiary(day, text);
-        note(`günlük yazıldı: ${day}, ${text.length} karakter`);
-        return text;
-      } catch (e) {
-        note(`günlük ${model}: ${(e as Error).message}`);
-      }
-    }
-    return null;
+    const text = await compose(`${when === "bugün" ? "Bugünün" : "Dünün"} verileri:\n${data}`, system, "günlük");
+    if (!text) return null;
+    useNook.getState().setDiary(day, text);
+    note(`günlük yazıldı: ${day}, ${text.length} karakter`);
+    return text;
   } finally {
     writing = false;
+  }
+}
+
+/** Pazar bu saatten sonra haftanın günlüğü yazılır */
+const WEEK_EVENING = 20;
+
+/** Haftanın anahtarı: o haftanın pazartesi günü ("2026-11-23") */
+export function weekKey(d = new Date()) {
+  return dayKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7)));
+}
+
+/** Haftanın yedi günü (pazartesi … pazar) */
+const weekDays = (week: string) => {
+  const [y, m, d] = week.split("-").map(Number);
+  return Array.from({ length: 7 }, (_, i) => new Date(y, m - 1, d + i));
+};
+
+/** Haftanın verisi: günlerin toplamı, en dolu gün, o haftanın günlükleri (en az iki gün bilgisayar başında geçtiyse) */
+function weekFacts(week: string): string | null {
+  const s = useNook.getState();
+  const days = weekDays(week).map((date) => ({ date, key: dayKey(date), d: { ...EMPTY_DAY, ...s.days[dayKey(date)] } }));
+  if (days.filter((x) => x.d.active >= MIN_ACTIVE).length < 2) return null;
+  const sum = (f: "active" | "music" | "game" | "focus" | "pomodoros" | "water" | "notifs" | "care") => days.reduce((a, x) => a + x.d[f], 0);
+  const name = (date: Date) => date.toLocaleDateString("tr-TR", { weekday: "long" });
+  const busiest = [...days].sort((a, b) => b.d.active - a.d.active)[0];
+  const lines = [`Bu hafta bilgisayar başında toplam: ${hm(sum("active"))}; en uzun gün ${name(busiest.date)} (${hm(busiest.d.active)}).`];
+  if (sum("music")) lines.push(`Müzik dinleme: ${hm(sum("music"))}.`);
+  if (sum("game")) lines.push(`Oyun: ${hm(sum("game"))}.`);
+  if (sum("focus")) lines.push(`Odak sayacıyla çalışma: ${hm(sum("focus"))}${sum("pomodoros") ? `, ${sum("pomodoros")} pomodoro` : ""}.`);
+  if (s.settings.waterEvery > 0 || sum("water")) lines.push(`İçilen su: ${sum("water")} bardak.`);
+  if (sum("care")) lines.push(`Nook'la ilgilenme: ${sum("care")} kez.`);
+  if (sum("notifs")) lines.push(`Gelen bildirim: ${sum("notifs")}.`);
+  const snap = useArgus.getState().snap;
+  if (snap) {
+    const eps = days.reduce((a, x) => a + (snap.episodeDays[x.key] ?? 0), 0);
+    const titles = [...new Set(snap.items.filter((i) => days.some((x) => i.watchDates.includes(x.key))).map((i) => i.title))];
+    if (eps || titles.length) lines.push(`Argus'ta izlenenler: ${titles.slice(0, 6).join(", ") || "-"}${eps ? ` (${eps} bölüm)` : ""}.`);
+  }
+  const notes = days.filter((x) => s.diary[x.key]).map((x) => `${name(x.date)}: ${s.diary[x.key].text}`);
+  if (notes.length) lines.push("", "Bu haftanın günlükleri:", ...notes);
+  return lines.join("\n");
+}
+
+let writingWeek = false;
+
+/** Haftanın günlüğünü yazar (yapay zekâ anahtarı ve yeterli veri yoksa null) */
+export async function writeWeekDiary(week: string): Promise<string | null> {
+  const s = useNook.getState();
+  const data = weekFacts(week);
+  if (!diaryKey() || !data || writingWeek) return null;
+  writingWeek = true;
+  try {
+    const user = s.settings.userName.trim();
+    const system = [
+      `Sen ${nookName()}'sun: kullanıcının Windows bilgisayarında, ekranın üst kenarında yaşayan sevimli, şakacı bir maskot.`,
+      `Kendi ağzından, ${LANG_NAME_TR[lang]} dilinde, geçen haftayı anlatan 4-5 cümlelik kısa, sıcak ve mizahi bir haftalık günlük yazıyorsun.`,
+      user ? `Kullanıcıdan adıyla (${user}) ve üçüncü şahıs olarak bahset.` : "Kullanıcıdan 'benimki' ya da 'insanım' diye üçüncü şahıs olarak bahset.",
+      "Yalnızca verilen verilere dayan, olmayan bir şey uydurma; haftanın öne çıkanlarını seç, günleri tek tek sayma. Sayıları doğal yuvarla.",
+      "Hafif takılabilirsin ama kırıcı olma; iyi giden şeyleri takdir et, sona gelecek hafta için tek cümlelik tatlı bir dilek ekle. Başlık, tarih, emoji ya da tırnak ekleme; düz paragraf yaz.",
+    ].join(" ");
+    const text = await compose(`Haftanın verileri:\n${data}`, system, "haftalık günlük");
+    if (!text) return null;
+    useNook.getState().setWeekDiary(week, text);
+    note(`haftalık günlük yazıldı: ${week}, ${text.length} karakter`);
+    return text;
+  } finally {
+    writingWeek = false;
   }
 }
 
@@ -170,8 +261,18 @@ export function useDiary() {
     let retryAt = 0;
     const check = async () => {
       const s = useNook.getState();
-      if (!s.settings.diary || !s.settings.geminiKey.trim() || Date.now() < retryAt) return;
+      if (!diaryKey(s.settings) || Date.now() < retryAt) return;
       const now = new Date();
+      // Haftalık: pazar 20:00'den sonra bu hafta, değilse (yazılmadıysa) geçen hafta
+      if (s.settings.weeklyDiary) {
+        const week = now.getDay() === 0 && now.getHours() >= WEEK_EVENING ? weekKey(now) : weekKey(new Date(now.getTime() - 7 * 86_400_000));
+        if (!s.weekDiary[week] && weekFacts(week)) {
+          if (await writeWeekDiary(week)) useNook.getState().pushToast({ kind: "chat", title: tt("Haftanın günlüğünü yazdım"), detail: tt("Studio ana sayfasında oku"), ms: 8000 });
+          else retryAt = Date.now() + 60 * 60_000;
+          return;
+        }
+      }
+      if (!s.settings.diary) return;
       const today = dayKey();
       const y = yesterdayKey();
       if (!s.diary[y] && now.getHours() >= 5 && facts(y)) {

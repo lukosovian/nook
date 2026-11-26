@@ -1,4 +1,5 @@
-import type { AppEntry } from "./bridge";
+import { brightnessSet, quickAction, quickSet, quickVolume, shieldOn, type AppEntry } from "./bridge";
+import { setPowerTimer } from "./powerTimer";
 import type { ArgusItem } from "./argus";
 import { evaluate, formatNumber } from "./calc";
 import { convert } from "./convert";
@@ -7,13 +8,14 @@ import { searchEmoji } from "./emoji";
 import { convertCurrency, parseCurrency, translate } from "./online";
 import { tt } from "./i18n";
 import { useNook } from "../store/nook";
+import { parseAction, type ActionCmd } from "./actionCmd";
 
 const hasKey = () => {
   const s = useNook.getState().settings;
   return !!(s.aiProvider === "claude" ? s.claudeKey : s.geminiKey).trim();
 };
 
-export type ResultKind = "calc" | "convert" | "currency" | "translate" | "emoji" | "app" | "web" | "note" | "ask" | "argus" | "timer";
+export type ResultKind = "calc" | "convert" | "currency" | "translate" | "emoji" | "app" | "web" | "note" | "ask" | "argus" | "timer" | "action";
 
 export interface SearchResult {
   id: string;
@@ -46,6 +48,10 @@ export function search(query: string, apps: AppEntry[], argus: ArgusItem[] = [])
   const q = query.trim();
   if (!q) return [];
   const out: SearchResult[] = [];
+
+  // "wifi kapat", "ses 30", "kilitle"… → eylem komutu (Enter ile uygulanır)
+  const act = useNook.getState().settings.searchActions ? parseAction(q) : null;
+  if (act) out.push({ id: "action", kind: "action", title: actionTitle(act), subtitle: tt("Enter ile uygula"), payload: JSON.stringify(act) });
 
   // "/adres" → Pano › Parçacıklar'daki hazır metin; Enter ile kopyalanır ("convert" türü: yükü kopyalar)
   if (q.startsWith("/"))
@@ -128,6 +134,19 @@ export function search(query: string, apps: AppEntry[], argus: ArgusItem[] = [])
   return out;
 }
 
+/** "action" sonucunu uygular (Wi-Fi, ses, parlaklık, kalkan, kilit, zamanlı kapatma) */
+export async function runAction(payload: string) {
+  const a = JSON.parse(payload) as ActionCmd;
+  const done = () => {};
+  if (a.do === "quick") await quickSet(a.key, a.on).catch(done);
+  else if (a.do === "volume") await quickVolume(a.value / 100).catch(done);
+  else if (a.do === "brightness") await brightnessSet(a.value).catch(done);
+  else if (a.do === "shield") await shieldOn(false).catch(done);
+  else if (a.do === "lock") await quickAction("lock").catch(done);
+  else if (a.do === "shutdown") await setPowerTimer(Date.now() + a.min * 60_000).catch(done);
+  else await setPowerTimer(null).catch(done);
+}
+
 /** "timer" sonucunu çalıştırır: o kadar süre sonra çalan tek seferlik alarm ("+5 dk" gibi) */
 export function startTimer(payload: string) {
   const { ms, label } = JSON.parse(payload) as { ms: number; label: string };
@@ -146,4 +165,35 @@ export async function searchOnline(query: string): Promise<SearchResult[]> {
   if (cur) out.push({ id: "currency", kind: "currency", title: cur.text, subtitle: tt("Güncel kur · Enter ile kopyala"), payload: cur.value });
   if (tr) out.push({ id: "translate", kind: "translate", title: tr.text, subtitle: tt("{0} · Enter ile kopyala", tr.pair), payload: tr.text });
   return out;
+}
+
+/** Eylem komutunun satır başlığı: "Wi-Fi kapat", "Ses %30", "30 dk sonra kapat" */
+export function actionTitle(a: ActionCmd): string {
+  switch (a.do) {
+    case "volume":
+      return tt("Ses %{0}", a.value);
+    case "brightness":
+      return tt("Parlaklık %{0}", a.value);
+    case "shield":
+      return tt("Gizlilik kalkanını aç");
+    case "lock":
+      return tt("Bilgisayarı kilitle");
+    case "shutdown":
+      return tt("{0} dk sonra kapat", a.min);
+    case "cancelShutdown":
+      return tt("Zamanlı kapatmayı iptal et");
+    case "quick":
+      switch (a.key) {
+        case "wifi":
+          return a.on ? tt("Wi-Fi aç") : tt("Wi-Fi kapat");
+        case "bluetooth":
+          return a.on ? tt("Bluetooth aç") : tt("Bluetooth kapat");
+        case "dark":
+          return a.on ? tt("Karanlık mod") : tt("Aydınlık mod");
+        case "mute":
+          return a.on ? tt("Sesi kapat") : tt("Sesi aç");
+        case "mic":
+          return a.on ? tt("Mikrofonu sustur") : tt("Mikrofonu aç");
+      }
+  }
 }

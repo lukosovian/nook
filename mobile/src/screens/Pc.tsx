@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Camera, Download, EyeOff, Lock, Monitor, MonitorOff, MonitorSmartphone, Moon, Plus, Power, RefreshCw, RotateCcw, Share2, Timer, Upload, X, type LucideIcon } from "lucide-react";
 import { power, screenshot, sendFile, setPowerTimer, setShield, wakePc, type Pairing, type PowerAction, type PowerTimer, type ShotTarget, type Status, type TimerAction } from "../lib/pc";
 import { blobBase64, native } from "../lib/native";
-import { Ball, errText, Sheet, tintBg, tintText, TopBar, useBackButton, useToast } from "../ui";
+import { Ball, errText, OnBack, Sheet, tintBg, tintText, TopBar, useBackButton, useToast } from "../ui";
 import { ZoomImage } from "../Zoom";
 import { SetupView } from "./Setup";
 import { RemoteView } from "./Remote";
@@ -16,21 +16,30 @@ interface Action {
   color: string;
   /** Onay ister (geri alınamaz ya da PC'yi kullanılmaz bırakır) */
   confirm?: string;
+  /** Geri alınamaz: kırmızı çerçeve, 1 sn basılı tutunca çalışır (onay penceresi yerine) */
+  hold?: boolean;
 }
 
 const SCREEN_OFF: Action = { id: "screen-off", label: "Ekranı kapat", icon: MonitorOff, color: "#8f6bff" };
 const SCREEN_ON: Action = { id: "screen-on", label: "Ekranı aç", icon: Monitor, color: "#8f6bff" };
 
-const ACTIONS: Action[] = [
+/** Kontrol: üç büyük kutu */
+const CONTROLS: Action[] = [
   { id: "remote", label: "Uzaktan kontrol", icon: MonitorSmartphone, color: "#2b8cff" },
-  { id: "shot", label: "Ekran görüntüsü", icon: Camera, color: "#3fbfa5" },
+  { id: "shot", label: "Ekran görüntüsü", icon: Camera, color: "#8f6bff" },
+  { id: "shield", label: "Kalkanı aç", icon: EyeOff, color: "#3fbfa5" },
+];
+
+/** Güç: yuvarlak düğmeler; kapat ve yeniden başlat basılı tutarak */
+const POWER: Action[] = [
   { id: "lock", label: "Kilitle", icon: Lock, color: "#ffd23f" },
-  { id: "shield", label: "Kalkanı aç", icon: EyeOff, color: "#9b7bff" },
   SCREEN_OFF,
   { id: "sleep", label: "Uyku", icon: Moon, color: "#3d8bff", confirm: "PC uyku moduna alınsın mı?" },
-  { id: "restart", label: "Yeniden başlat", icon: RotateCcw, color: "#f2a33a", confirm: "PC yeniden başlatılsın mı? Kaydedilmemiş işler kaybolabilir." },
-  { id: "shutdown", label: "Kapat", icon: Power, color: "#f0545c", confirm: "PC kapatılsın mı? Kaydedilmemiş işler kaybolabilir." },
+  { id: "restart", label: "Yeniden başlat", icon: RotateCcw, color: "#f0545c", hold: true },
+  { id: "shutdown", label: "Kapat", icon: Power, color: "#f0545c", hold: true },
 ];
+
+const HOLD_MS = 1000;
 
 function stamp() {
   const d = new Date();
@@ -175,22 +184,42 @@ export function PcScreen({ pairing, status, conn, onBack, onOffline }: { pairing
         </div>
       )}
 
-      <section className="grid grid-cols-2 gap-2.5">
-        {ACTIONS.map((x) => {
-          const a = x.id === "screen-off" && off ? SCREEN_ON : x.id === "shield" && status?.shield ? { ...x, label: "Kalkanı kapat" } : x;
+      <h2 className="-mb-2 px-1 text-[11px] font-medium uppercase tracking-[0.12em] text-label-3">Kontrol</h2>
+      <section className="grid grid-cols-3 gap-2.5">
+        {CONTROLS.map((x) => {
+          const a = x.id === "shield" && status?.shield ? { ...x, label: "Kalkanı kapat" } : x;
           return (
             <motion.button
               key={x.id}
               whileTap={{ scale: 0.95 }}
               disabled={!online || (a.id === "shot" && shooting)}
-              onClick={() => (a.confirm ? setAsk(a) : void run(a))}
-              className={`flex items-center gap-3 rounded-3xl bg-card p-3.5 text-left disabled:opacity-40 ${a.id === "remote" || a.id === "shutdown" ? "col-span-2" : ""}`}
+              onClick={() => void run(a)}
+              className="flex min-h-[104px] flex-col items-center justify-center gap-2.5 rounded-3xl border border-edge bg-[#0e0e10] px-1.5 py-3 text-center disabled:opacity-40"
             >
-              <Ball color={a.color} icon={a.icon} />
-              <span className="text-[14px] font-medium leading-tight">{a.id === "shot" && shooting ? "Alınıyor…" : a.label}</span>
+              <Ball color={a.color} icon={a.icon} size={44} />
+              <span className="text-[12.5px] font-medium leading-tight">{a.id === "shot" && shooting ? "Alınıyor…" : a.label}</span>
             </motion.button>
           );
         })}
+      </section>
+
+      <h2 className="-mb-2 mt-1 px-1 text-[11px] font-medium uppercase tracking-[0.12em] text-label-3">Güç</h2>
+      <section className="rounded-3xl border border-edge bg-[#0e0e10] px-2 pb-3 pt-4">
+        <div className="flex justify-around">
+          {POWER.map((x) => {
+            const a = x.id === "screen-off" && off ? SCREEN_ON : x;
+            return (
+              <PowerButton
+                key={x.id}
+                a={a}
+                disabled={!online}
+                onRun={() => (a.confirm ? setAsk(a) : void run(a))}
+                onTapHold={() => say(`${a.label}: basılı tut`)}
+              />
+            );
+          })}
+        </div>
+        <p className="mt-3 text-center text-[11.5px] text-label-3">Yeniden başlat ve Kapat: basılı tut</p>
       </section>
 
       <TimerCard pairing={pairing} status={status} online={online} say={say} />
@@ -223,6 +252,7 @@ export function PcScreen({ pairing, status, conn, onBack, onOffline }: { pairing
       <AnimatePresence>
         {shot && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="safe fixed inset-0 z-50 flex flex-col bg-black">
+            <OnBack run={() => setShot(null)} />
             <div className="flex items-center gap-2 px-4 pb-2">
               {monitors.length > 1 ? (
                 <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto">
@@ -260,6 +290,79 @@ export function PcScreen({ pairing, status, conn, onBack, onOffline }: { pairing
       <AnimatePresence>{remote && <RemoteView key="rc" pairing={pairing} status={status} onClose={() => setRemote(false)} />}</AnimatePresence>
       {toast}
     </div>
+  );
+}
+
+/**
+ * Güç düğmesi: yuvarlak, adı altında. Geri alınamazlar (hold) kırmızı çerçeveli; 1 sn basılı tutunca
+ * çevresindeki halka dolar ve çalışır, erken bırakılırsa "basılı tut" hatırlatılır.
+ */
+function PowerButton({ a, disabled, onRun, onTapHold }: { a: Action; disabled: boolean; onRun: () => void; onTapHold: () => void }) {
+  const [holding, setHolding] = useState(false);
+  const timer = useRef(0);
+  const done = useRef(false);
+  const start = () => {
+    if (disabled) return;
+    done.current = false;
+    setHolding(true);
+    timer.current = window.setTimeout(() => {
+      done.current = true;
+      setHolding(false);
+      navigator.vibrate?.(30);
+      onRun();
+    }, HOLD_MS);
+  };
+  const stop = (tapped: boolean) => {
+    window.clearTimeout(timer.current);
+    if (holding && !done.current && tapped) onTapHold();
+    setHolding(false);
+  };
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const size = 56;
+  const r = size / 2 - 1.5;
+  const c = 2 * Math.PI * r;
+  return (
+    <span className="flex w-[64px] flex-col items-center gap-1.5">
+      <motion.button
+        whileTap={disabled ? undefined : { scale: 0.93 }}
+        disabled={disabled}
+        aria-label={a.hold ? `${a.label} (basılı tut)` : a.label}
+        onClick={a.hold ? undefined : onRun}
+        onPointerDown={a.hold ? start : undefined}
+        onPointerUp={a.hold ? () => stop(true) : undefined}
+        onPointerLeave={a.hold ? () => stop(false) : undefined}
+        onPointerCancel={a.hold ? () => stop(false) : undefined}
+        onContextMenu={(e) => e.preventDefault()}
+        className="relative flex items-center justify-center rounded-full disabled:opacity-40"
+        style={{
+          width: size,
+          height: size,
+          background: a.hold ? tintBg(a.color, 8) : "#141417",
+          border: a.hold ? `1.5px solid ${tintBg(a.color, 70)}` : "1px solid rgb(255 255 255 / 0.08)",
+          color: a.hold ? tintText(a.color) : a.color,
+        }}
+      >
+        <a.icon size={22} strokeWidth={2.2} />
+        {a.hold && (
+          <svg viewBox={`0 0 ${size} ${size}`} className="pointer-events-none absolute -inset-[1.5px] -rotate-90" style={{ width: size, height: size }}>
+            <motion.circle
+              cx={size / 2}
+              cy={size / 2}
+              r={r}
+              fill="none"
+              stroke={a.color}
+              strokeWidth="3"
+              strokeLinecap="round"
+              strokeDasharray={c}
+              initial={false}
+              animate={{ strokeDashoffset: holding ? 0 : c }}
+              transition={{ duration: holding ? HOLD_MS / 1000 : 0.2, ease: "linear" }}
+            />
+          </svg>
+        )}
+      </motion.button>
+      <span className="text-center text-[11px] leading-tight text-label-2">{a.label}</span>
+    </span>
   );
 }
 

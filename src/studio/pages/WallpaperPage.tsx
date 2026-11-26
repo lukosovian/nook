@@ -154,6 +154,8 @@ function Card({ id, label, applied, order, onClick, onApply }: { id: string; lab
 function Preview({ id, onClose, onMove, onApply, busy }: { id: string; onClose: () => void; onMove: (d: number) => void; onApply: () => void; busy: boolean }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      // Alt+← / → Studio'nun geri / ileri tuşu
+      if (e.altKey) return;
       if (e.key === "Escape") onClose();
       if (e.key === "ArrowLeft") onMove(-1);
       if (e.key === "ArrowRight") onMove(1);

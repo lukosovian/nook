@@ -35,7 +35,7 @@ export function ScratchPanel() {
     return () => window.clearTimeout(t);
   }, [padId, preview]);
 
-  /** Sayfayı boşaltır (çöp kutusu, Esc); 5 sn "Geri al" metni aynı sayfaya geri koyar */
+  /** Sayfayı boşaltır (çöp kutusu, Ctrl+Shift+Backspace); 5 sn "Geri al" metni aynı sayfaya geri koyar */
   const clear = () => {
     if (!note) return;
     const old = note;
@@ -149,7 +149,7 @@ export function ScratchPanel() {
           <Tool label={copied ? tt("Kopyalandı") : tt("Kopyala")} onClick={copy} disabled={!note} on={copied}>
             <Copy size={11.5} strokeWidth={2.4} />
           </Tool>
-          <Tool label={tt("Temizle (Esc)")} onClick={clear} disabled={!note} danger>
+          <Tool label={tt("Temizle (Ctrl+Shift+Backspace)")} onClick={clear} disabled={!note} danger>
             <Trash2 size={11.5} strokeWidth={2.4} />
           </Tool>
         </div>
@@ -171,7 +171,14 @@ export function ScratchPanel() {
               ref={ref}
               value={note}
               onChange={(e) => write(e.target.value)}
-              onKeyDown={(e) => e.key === "Escape" && clear()}
+              onKeyDown={(e) => {
+                // Esc yalnızca yazmayı bırakır; sayfayı boşaltmak bilinçli bir kısayol ister
+                if (e.key === "Escape") e.currentTarget.blur();
+                else if (e.key === "Backspace" && e.ctrlKey && e.shiftKey) {
+                  e.preventDefault();
+                  clear();
+                }
+              }}
               spellCheck={false}
               placeholder={tt("Aklından geçeni yaz… (# başlık, **kalın**, - liste)")}
               className="h-full w-full resize-none bg-transparent py-2 pl-8 pr-3 text-[13px] text-label outline-none placeholder:text-label-3"
@@ -182,7 +189,7 @@ export function ScratchPanel() {
 
         <div className="flex shrink-0 items-center justify-between px-1 text-[10.5px] text-label-3">
           <span className="truncate">{note.length ? tt("{0} kelime · {1} karakter", words, note.length) : tt("Kendiliğinden kaydedilir")}</span>
-          <span className="shrink-0">{tt("Esc temizler · geri alınır")}</span>
+          <span className="shrink-0">{tt("Ctrl+Shift+⌫ temizler · geri alınır")}</span>
         </div>
       </div>
     </div>

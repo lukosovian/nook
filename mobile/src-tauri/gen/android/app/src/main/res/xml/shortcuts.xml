@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Uygulama simgesine basılı tutunca çıkan kısayollar (MainActivity nook-mobile://open/… adresini okur) -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="hum"
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_hum"
+        android:shortcutShortLabel="@string/short_hum"
+        android:shortcutLongLabel="@string/short_hum_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="app.nook.mobile"
+            android:targetClass="app.nook.mobile.MainActivity"
+            android:data="nook-mobile://open/hum" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="paste"
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_paste"
+        android:shortcutShortLabel="@string/short_paste"
+        android:shortcutLongLabel="@string/short_paste_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="app.nook.mobile"
+            android:targetClass="app.nook.mobile.MainActivity"
+            android:data="nook-mobile://open/paste" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="shot"
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_shot"
+        android:shortcutShortLabel="@string/short_shot"
+        android:shortcutLongLabel="@string/short_shot_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="app.nook.mobile"
+            android:targetClass="app.nook.mobile.MainActivity"
+            android:data="nook-mobile://open/shot" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="wake"
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_wake"
+        android:shortcutShortLabel="@string/short_wake"
+        android:shortcutLongLabel="@string/short_wake_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="app.nook.mobile"
+            android:targetClass="app.nook.mobile.MainActivity"
+            android:data="nook-mobile://open/wake" />
+    </shortcut>
+</shortcuts>

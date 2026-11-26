@@ -48,7 +48,7 @@ export function useAlarms() {
       if (now - due.next! > MISSED_AFTER_MS) {
         s.fireAlarm(due.id, true);
         const at = new Date(due.next!);
-        s.pushToast({ kind: "chat", title: tt("Kaçırılan alarm · {0}", at.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })), detail: due.label || tt("Bilgisayar o sırada uykudaydı"), ms: 9000 });
+        s.pushToast({ kind: "chat", title: tt("Kaçırılan alarm · {0}", at.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })), detail: due.label || tt("Bilgisayar o sırada uykudaydı"), ms: 9000, force: true });
         return;
       }
       s.fireAlarm(due.id);

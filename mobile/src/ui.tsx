@@ -47,6 +47,7 @@ export function TopBar({ title, nook, onBack, right }: { title: string; nook: st
 
 /** Alttan açılan pencere. Yalnızca arka karartma solar; pencerenin kendisi hep opak. */
 export function Sheet({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
+  useBackButton(onClose);
   return (
     <div className="fixed inset-0 z-40 flex items-end">
       <motion.div className="absolute inset-0 bg-black/60" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} />
@@ -79,9 +80,14 @@ export function useToast() {
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: 20 }}
-          className="fixed inset-x-6 bottom-10 z-50 rounded-2xl bg-card-hi px-4 py-3 text-center text-[14px] shadow-2xl"
+          className="pointer-events-none fixed inset-x-5 z-50 flex items-end justify-center gap-2"
+          style={{ bottom: "calc(env(safe-area-inset-bottom) + 16px)" }}
         >
-          {text}
+          {/* Mini Nook'un konuşma balonu; alttaki gezinme çubuğunun üstünde kalır */}
+          <span className="shrink-0">
+            <MyNook size={30} />
+          </span>
+          <span className="min-w-0 rounded-[18px] rounded-bl-[5px] border border-edge bg-[#1d1d21] px-4 py-2.5 text-[14px] leading-snug shadow-2xl">{text}</span>
         </motion.div>
       )}
     </AnimatePresence>
@@ -110,16 +116,41 @@ export function Cover({ pairing, src, className, alt = "" }: { pairing: Pairing;
   return url ? <img src={url} alt={alt} className={className} /> : <div className={`${className ?? ""} bg-well`} />;
 }
 
-/** Android'in geri tuşu/hareketi alt ekrandan ana ekrana dönsün */
+/**
+ * Geri tuşu yığını: en son açılan (ekran, alt pencere, görüntüleyici) önce kapanır. Geri tuşu dışında
+ * kapanan (✕, seçim yapıldı) kendi geçmiş kaydını geri alır; o "geri" kimseyi kapatmaz.
+ */
+const backStack: { current: () => void }[] = [];
+let skipPops = 0;
+window.addEventListener("popstate", () => {
+  if (skipPops > 0) {
+    skipPops--;
+    return;
+  }
+  backStack.pop()?.current();
+});
+
+/** Android'in geri tuşu/hareketi alt ekrandan ana ekrana dönsün; açık pencere varsa önce o kapansın */
 export function useBackButton(onBack: () => void) {
   const cb = useRef(onBack);
   cb.current = onBack;
   useEffect(() => {
     history.pushState({ nook: true }, "");
-    const onPop = () => cb.current();
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
+    backStack.push(cb);
+    return () => {
+      const i = backStack.indexOf(cb);
+      if (i < 0) return;
+      backStack.splice(i, 1);
+      skipPops++;
+      history.back();
+    };
   }, []);
+}
+
+/** Açıkken geri tuşu bunu kapatsın (alt pencere, tam ekran görüntü) */
+export function OnBack({ run }: { run: () => void }) {
+  useBackButton(run);
+  return null;
 }
 
 // ---------------------------------------------------------------- Masaüstündeki 3B Nook'lar
@@ -128,10 +159,10 @@ export const tintText = (c: string) => `color-mix(in srgb, ${c} 70%, white)`;
 export const tintBg = (c: string, pct = 13) => `color-mix(in srgb, ${c} ${pct}%, transparent)`;
 
 /** PC'deki çiplerin Nook'u (bölümüne göre giyinmiş, aynı CHIP_NOOKS) */
-export function ChipNook({ id, size = 30, expression = "idle" }: { id: string; size?: number; expression?: Expression }) {
+export function ChipNook({ id, size = 30, expression = "idle", color }: { id: string; size?: number; expression?: Expression; color?: string }) {
   const c = CHIP_NOOKS[id];
-  if (!c) return <Ball color="#9a9aa2" size={size} />;
-  return <NookFigure look={c.look} color={c.color} size={size} expression={expression} />;
+  if (!c) return <Ball color={color ?? "#9a9aa2"} size={size} />;
+  return <NookFigure look={c.look} color={color ?? c.color} size={size} expression={expression} />;
 }
 
 /** Bölüm çipi: PC'deki ana sayfa çipleri gibi hap biçiminde, renkli zemin ve kenar */

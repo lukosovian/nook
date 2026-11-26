@@ -48,6 +48,13 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
             <!-- Başka uygulamadan "Paylaş › Nook": metin PC'nin panosuna, dosyalar PC'ye -->
+            <!-- Simgeye basılı tutunca: Hum, PC'ye yapıştır, Ekran görüntüsü, PC'yi aç; bildirimlerden ekran açma -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="nook-mobile" android:host="open" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
             <intent-filter android:label="PC'ye gönder">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -70,6 +77,49 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <!-- Bildirim çekmecesindeki hızlı ayar kutucukları -->
+        <service
+            android:name=".LockTile"
+            android:label="PC'yi kilitle"
+            android:icon="@drawable/ic_tile_lock"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".ShieldTile"
+            android:label="Kalkan"
+            android:icon="@drawable/ic_tile_shield"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".WakeTile"
+            android:label="PC'yi aç"
+            android:icon="@drawable/ic_tile_power"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".MicTile"
+            android:label="PC mikrofonu"
+            android:icon="@drawable/ic_tile_mic"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <!-- PC'den gelen bildirimlerin düğmeleri (Claude onayı, pano, telefonu bul, müzik) -->
+        <receiver android:name=".PushReceiver" android:exported="false" />
         <receiver android:name=".TailscaleOffReceiver" android:exported="false" />
         <receiver android:name=".WaterReceiver" android:exported="false">
             <intent-filter>

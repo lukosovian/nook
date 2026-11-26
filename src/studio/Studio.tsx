@@ -1,11 +1,13 @@
 /**
  * Nook Studio penceresi: solda bölümler, sağda seçili sayfa. Başlık çubuğu kendimizin (çerçevesiz pencere):
- * sürükleyince pencere taşınır, sağda küçült / büyüt / kapat.
+ * sürükleyince pencere taşınır, sağda küçült / büyüt / kapat. Sayfalar beklemeden, kısa bir geçişle değişir.
+ * Klavye: Ctrl+K ana sayfa araması, Ctrl+F ayar araması, Ctrl+1…9 soldaki bölümler, Alt+← / → geri ve ileri.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Minus, Square, X } from "lucide-react";
 import { NAV, NAV_GROUPS } from "./nav";
+import { requestFocus, useCrumb } from "./keys";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { inTauri } from "../lib/bridge";
 import { normalizeColor, normalizeLook, useNookName } from "../lib/look";
@@ -66,6 +68,34 @@ export function Studio() {
     const v = import.meta.env.DEV ? new URLSearchParams(location.search).get("update") : null;
     if (v) useUpdate.setState({ available: v });
   }, []);
+  const shown = useShownNav(page);
+  // Klavye kısayolları; tuş kaydeden kutular (Ctrl+1 gibi bir kısayol seçerken) olayı kendileri tutar
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat) return;
+      const ctrl = e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
+      if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        e.preventDefault();
+        if (e.key === "ArrowLeft") history.back();
+        else history.forward();
+      } else if (ctrl && e.code === "KeyK") {
+        e.preventDefault();
+        if (page !== "home") go("home");
+        requestFocus("home");
+      } else if (ctrl && e.code === "KeyF") {
+        e.preventDefault();
+        if (page !== "settings") go("settings");
+        requestFocus("settings");
+      } else if (ctrl && /^Digit[1-9]$/.test(e.code)) {
+        const n = shown[Number(e.code.slice(5)) - 1];
+        if (!n) return;
+        e.preventDefault();
+        go(n.id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [page, go, shown]);
   const Page = PAGES[page];
   return (
     <motion.div
@@ -75,18 +105,19 @@ export function Studio() {
       animate={{ opacity: 1, scale: 1, y: 0 }}
       transition={{ type: "spring", stiffness: 320, damping: 30 }}
     >
-      <TitleBar page={page} />
+      <TitleBar page={page} go={go} />
       <div className="flex min-h-0 flex-1">
-        <Sidebar page={page} go={go} />
+        <Sidebar page={page} go={go} shown={shown} />
         <main className="relative min-w-0 flex-1 overflow-hidden">
-          <AnimatePresence mode="wait" initial={false}>
+          {/* Pencere açılırken kendisi kayarak gelir; sayfa geçişleri beklemeden kısa bir solma (iki sayfa üst üste, yer kaymaz) */}
+          <AnimatePresence initial={false}>
             <motion.div
               key={`${page}:${arg ?? ""}`}
               className="absolute inset-0 overflow-y-auto"
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.18 }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0, pointerEvents: "none" }}
+              transition={{ duration: 0.12, ease: "easeOut" }}
             >
               <Page arg={arg} />
             </motion.div>
@@ -98,18 +129,41 @@ export function Studio() {
   );
 }
 
-/** Kendi başlık çubuğumuz: sürükleyince pencere taşınır, çift tıkla büyür */
-function TitleBar({ page }: { page: StudioPage }) {
+/** Soldaki menüde görünen bölümler, sırasıyla (Ctrl+1…9 da bu sırayı izler) */
+function useShownNav(page: StudioPage) {
+  // Argus yalnızca bu bilgisayarda kuruluysa (tanıtımı Modüller'deki Argus kartında)
+  const argus = useArgus((s) => !!s.snap);
+  return useMemo(() => {
+    const shown = NAV.filter((n) => (n.id !== "argus" || argus) && (n.id !== "aquarium" || page === "aquarium"));
+    return [...NAV_GROUPS.map((g) => g.id), "foot"].flatMap((g) => shown.filter((n) => n.group === g));
+  }, [argus, page]);
+}
+
+/** Kendi başlık çubuğumuz: sürükleyince pencere taşınır, çift tıkla büyür. Yol tıklanır: "Ayarlar / Bildirimler" */
+function TitleBar({ page, go }: { page: StudioPage; go: (p: StudioPage) => void }) {
   const win = inTauri ? getCurrentWindow() : null;
   const nav = NAV.find((n) => n.id === page) ?? { label: tt("Nook'u tanı") };
+  const sub = useCrumb((s) => s.sub);
+  const crumb = "rounded-[6px] px-1 py-[1px] transition-colors hover:bg-white/[0.06] hover:text-label";
   return (
     <div data-tauri-drag-region onDoubleClick={() => void win?.toggleMaximize()} className="flex h-11 shrink-0 items-center gap-3 border-b border-white/[0.05] pl-4">
       <StudioMark />
       <span data-tauri-drag-region className="text-[13px] font-extrabold tracking-tight">
         Nook <span style={{ color: tintText(ACCENT.purple) }}>Studio</span>
       </span>
-      <span data-tauri-drag-region className="text-[11.5px] text-label-3">
-        / <span className="text-label-2">{nav.label}</span>
+      <span data-tauri-drag-region className="flex min-w-0 items-center gap-0.5 text-[11.5px] text-label-3">
+        /
+        <button onClick={() => go(page)} onDoubleClick={(e) => e.stopPropagation()} className={`${crumb} shrink-0 ${sub ? "" : "text-label-2"}`}>
+          {nav.label}
+        </button>
+        {sub && (
+          <>
+            /
+            <button onClick={sub.onClick} onDoubleClick={(e) => e.stopPropagation()} className={`${crumb} truncate text-label-2`}>
+              {sub.label}
+            </button>
+          </>
+        )}
       </span>
       <div data-tauri-drag-region className="h-full flex-1" />
       <div className="flex h-full items-stretch">
@@ -146,22 +200,21 @@ function StudioMark() {
   );
 }
 
-function Sidebar({ page, go }: { page: StudioPage; go: (p: StudioPage) => void }) {
+function Sidebar({ page, go, shown }: { page: StudioPage; go: (p: StudioPage) => void; shown: (typeof NAV)[number][] }) {
   const name = useNookName();
   const look = normalizeLook(useNook((s) => s.settings.look));
   const color = normalizeColor(useNook((s) => s.settings.faceColor));
   const affection = useNook((s) => s.affection);
-  // Argus yalnızca bu bilgisayarda kuruluysa (tanıtımı Modüller'deki Argus kartında)
-  const argus = useArgus((s) => !!s.snap);
   const current = useUpdate((s) => s.current) || latestNote().version;
   const available = useUpdate((s) => s.available);
-  const shown = NAV.filter((n) => (n.id !== "argus" || argus) && (n.id !== "aquarium" || page === "aquarium"));
   const item = (n: (typeof NAV)[number]) => {
+    const i = shown.indexOf(n);
     const on = n.id === page;
     return (
       <motion.button
         key={n.id}
         onClick={() => go(n.id)}
+        title={i < 9 ? `Ctrl+${i + 1}` : undefined}
         whileTap={{ scale: 0.98 }}
         className={`relative flex shrink-0 items-center gap-2.5 rounded-[13px] px-2 py-[3px] text-left transition-colors ${on ? "" : "hover:bg-white/[0.04]"}`}
       >

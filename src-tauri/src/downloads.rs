@@ -122,12 +122,16 @@ pub fn spawn(app: AppHandle) {
                     }
                     let name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                     let still_downloading = temp_names.contains(&name);
-                    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                    let meta = std::fs::metadata(p).ok();
+                    let size = meta.as_ref().map_or(0, |m| m.len());
                     if !still_downloading && size > 0 {
                         let _ = app.emit("nook://download-done", p.to_string_lossy().to_string());
                         return false;
                     }
-                    true
+                    // İndirme sürmüyor ama dosya boş kaldı (iptal, "Yeni Metin Belgesi"): 2 dk sonra bırak,
+                    // yoksa klasör sürekli sık taranır
+                    let stale = meta.and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|e| e > Duration::from_secs(120));
+                    still_downloading || !stale
                 });
                 let present: HashSet<&PathBuf> = files.iter().collect();
                 seen.retain(|p| present.contains(p));

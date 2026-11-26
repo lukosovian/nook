@@ -2,6 +2,8 @@
  * Güvenli hesap makinesi (eval yok): + − × ÷ ^ %, parantez, sqrt/sin/cos/tan/log/ln/abs/round, pi, e.
  * Türkçe ondalık virgülü ("3,5") ve "x"/"×"/"÷" işaretlerini de kabul eder.
  */
+import { isTurkish, locale } from "./i18n";
+
 const FUNCS: Record<string, (x: number) => number> = {
   sqrt: Math.sqrt,
   kök: Math.sqrt,
@@ -13,12 +15,19 @@ const FUNCS: Record<string, (x: number) => number> = {
   abs: Math.abs,
   round: Math.round,
 };
+/** Türkçede "1.500" bin beş yüzdür: noktadan sonra tam üçer rakam varsa nokta binlik ayırıcıdır */
+const THOUSANDS = /(?<![\d.,])([1-9]\d{0,2}(?:\.\d{3})+)(?![\d.])/g;
+const dropThousands = (s: string) => (isTurkish ? s.replace(THOUSANDS, (m) => m.replace(/\./g, "")) : s);
+
+/** "1.500", "1.500,5", "10.99", "2,5" gibi yazılmış sayıyı oku */
+export const parseNum = (s: string) => parseFloat(dropThousands(s).replace(",", "."));
+
 const CONSTS: Record<string, number> = { pi: Math.PI, π: Math.PI, e: Math.E };
 
 type Token = { t: "num"; v: number } | { t: "op"; v: string } | { t: "id"; v: string };
 
 function tokenize(src: string): Token[] | null {
-  const s = src.replace(/×|x(?=\s*[\d(])/gi, "*").replace(/÷/g, "/").replace(/(\d),(\d)/g, "$1.$2");
+  const s = dropThousands(src).replace(/×|x(?=\s*[\d(])/gi, "*").replace(/÷/g, "/").replace(/(\d),(\d)/g, "$1.$2");
   const out: Token[] = [];
   const re = /\s*(?:(\d+\.?\d*|\.\d+)|([a-zA-Zçğıöşüπ]+)|([-+*/^%()]))/y;
   let i = 0;
@@ -113,5 +122,6 @@ export function evaluate(src: string): number | null {
 
 export function formatNumber(v: number): string {
   const rounded = Math.abs(v) >= 1e15 || (Math.abs(v) < 1e-6 && v !== 0) ? v.toExponential(6) : String(+v.toPrecision(12));
-  return rounded.replace(".", ",");
+  // Ondalık işareti arayüz dilinde: Türkçe "0,25", İngilizce "0.25"
+  return (1.5).toLocaleString(locale()).includes(",") ? rounded.replace(".", ",") : rounded;
 }

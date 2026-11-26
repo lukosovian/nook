@@ -178,7 +178,11 @@ fn fetch_and_apply(dir: &std::path::Path, id: &str) -> Result<String, String> {
         let url = format!("https://github.com/lukosovian/nook/releases/download/duvar-kagitlari/{id}.jpg");
         let res = ureq::get(&url).timeout(std::time::Duration::from_secs(60)).call().map_err(|_| "İndirilemedi; internet bağlantını kontrol et".to_string())?;
         let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::Read::take(res.into_reader(), 30 << 20), &mut bytes).map_err(|e| e.to_string())?;
+        std::io::Read::read_to_end(&mut std::io::Read::take(res.into_reader(), (30 << 20) + 1), &mut bytes).map_err(|e| e.to_string())?;
+        // 30 MB'tan büyükse yarım kalmış dosya tam sanılıp kaydedilmesin
+        if bytes.len() > 30 << 20 {
+            return Err("Resim beklenenden büyük; indirilmedi".into());
+        }
         let tmp = path.with_extension("part");
         std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
@@ -192,6 +196,8 @@ fn fetch_and_apply(dir: &std::path::Path, id: &str) -> Result<String, String> {
 pub fn spawn_wallpaper_cycle(app: AppHandle, shared: Arc<Shared>) {
     let _ = std::thread::Builder::new().name("nook-wallpaper".into()).spawn(move || {
         let mut last: Option<String> = None;
+        // İndirilemeyince (internet yok) her yarım dakikada değil, giderek seyrek yeniden dene (en çok 30 dk)
+        let mut failed: Option<(String, u32, std::time::Instant)> = None;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(30));
             let Some(cycle) = shared.settings().wallpaper_cycle.filter(|c| !c.ids.is_empty()) else {
@@ -204,13 +210,24 @@ pub fn spawn_wallpaper_cycle(app: AppHandle, shared: Arc<Shared>) {
             if last.as_deref() == Some(id.as_str()) || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
                 continue;
             }
+            if failed.as_ref().is_some_and(|(f, _, at)| f == id && std::time::Instant::now() < *at) {
+                continue;
+            }
             let Ok(dir) = app.path().picture_dir().map(|d| d.join("Nook")) else { continue };
             match fetch_and_apply(&dir, id) {
                 Ok(_) => {
                     crate::log::write("info", &format!("duvar kağıdı döngüsü: {id}"));
                     last = Some(id.clone());
+                    failed = None;
                 }
-                Err(e) => crate::log::write("warn", &format!("duvar kağıdı döngüsü: {id}: {e}")),
+                Err(e) => {
+                    let n = failed.as_ref().filter(|(f, _, _)| f == id).map_or(0, |(_, n, _)| n + 1);
+                    let wait = std::time::Duration::from_secs((60u64 << n.min(5)).min(30 * 60));
+                    if n == 0 {
+                        crate::log::write("warn", &format!("duvar kağıdı döngüsü: {id}: {e}"));
+                    }
+                    failed = Some((id.clone(), n, std::time::Instant::now() + wait));
+                }
             }
         }
     });

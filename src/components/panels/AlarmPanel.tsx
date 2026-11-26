@@ -332,13 +332,26 @@ function Digit({ value, max, onChange }: { value: number; max: number; onChange:
     if (draft !== null && draft !== "") onChange(Math.min(max, Math.max(0, Number(draft))));
     setDraft(null);
   };
+  const box = useRef<HTMLDivElement>(null);
+  // ↑↓ (Shift ile 5'er): rakam değişince düğme yeniden çizildiği için odak kutuda kalır
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    setDraft(null);
+    if (e.key === "ArrowUp") up(e.shiftKey ? 5 : 1);
+    else down(e.shiftKey ? 5 : 1);
+    box.current?.focus();
+  };
   return (
     <div
-      className="group flex flex-col items-center"
+      ref={box}
+      tabIndex={-1}
+      onKeyDown={onKey}
+      className="group flex flex-col items-center outline-none"
       onWheel={(e) => (e.deltaY < 0 ? up(e.shiftKey ? 5 : 1) : down(e.shiftKey ? 5 : 1))}
       title={tt("Tıkla ve yaz · fare tekerleği ya da oklar (Shift ile 5'er)")}
     >
-      <button onClick={() => up()} className="text-label-3 opacity-40 transition-opacity hover:text-label group-hover:opacity-100">
+      <button onClick={() => up()} aria-label={tt("Artır")} className="text-label-3 opacity-40 transition-opacity hover:text-label group-hover:opacity-100">
         <ChevronUp size={12} strokeWidth={2.6} />
       </button>
       {draft !== null ? (
@@ -371,7 +384,7 @@ function Digit({ value, max, onChange }: { value: number; max: number; onChange:
           </motion.button>
         </AnimatePresence>
       )}
-      <button onClick={() => down()} className="text-label-3 opacity-40 transition-opacity hover:text-label group-hover:opacity-100">
+      <button onClick={() => down()} aria-label={tt("Azalt")} className="text-label-3 opacity-40 transition-opacity hover:text-label group-hover:opacity-100">
         <ChevronDown size={12} strokeWidth={2.6} />
       </button>
     </div>

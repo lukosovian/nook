@@ -63,6 +63,8 @@ static CONFIG: Mutex<Config> = Mutex::new(Config { enabled: false, sensitivity: 
 static ENROLLING: AtomicBool = AtomicBool::new(false);
 /// Tanıtımda toplanan örnekler (kaydedilmeden önce)
 static PENDING: Mutex<Vec<Vec<Vec<f32>>>> = Mutex::new(Vec::new());
+/// Örnekler yeniden kaydedildi: dinleyici wake.json'u bir sonraki karede yeniden okusun
+static RELOAD: AtomicBool = AtomicBool::new(false);
 
 struct Listener {
     stop: Arc<AtomicBool>,
@@ -261,7 +263,6 @@ enum Phase {
 fn run(stop: Arc<AtomicBool>, app: AppHandle) {
     let feats = Features::new();
     let mut store = load();
-    let mut loaded = Instant::now();
     let mut vad = Vad::new();
     let mut phase = Phase::Idle;
     let mut preroll: std::collections::VecDeque<f32> = std::collections::VecDeque::with_capacity(HOP * 25);
@@ -274,25 +275,29 @@ fn run(stop: Arc<AtomicBool>, app: AppHandle) {
 
     let mut warned = false;
     // Görüşmedeyken (başka bir uygulama mikrofonu kullanıyor) ya da kalkan açıkken dinleme durur:
-    // toplantıdaki konuşma Whisper'a gitmesin. İki saniyede bir bakılır.
+    // toplantıdaki konuşma Whisper'a gitmesin. İki saniyede bir bakılır. Dururken mikrofon bırakılır
+    // (Windows "Nook mikrofonu kullanıyor" demesin), sürünce yeniden açılır.
     let mut paused = false;
     let mut paused_at: Option<Instant> = None;
     loop {
         let result = imp::capture(&stop, |frame| {
             // Örnekler yeniden kaydedildiyse yükle
-            if loaded.elapsed() > Duration::from_secs(5) {
+            if RELOAD.swap(false, Ordering::Relaxed) {
                 store = load();
-                loaded = Instant::now();
             }
             if paused_at.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
-                // Tam ekran oyunda da durur: doğrulama (Whisper) çekirdekleri kaplayıp oyunu takıltıyordu
-                let game = app.state::<Arc<crate::state::Shared>>().game_front.load(Ordering::Relaxed);
-                let now = game || crate::shield::is_on(&app) || !crate::privacy::mic_apps().is_empty();
+                let now = should_pause(&app);
                 if now != paused {
                     crate::log::write("info", if now { "hey nook: oyun, görüşme ya da kalkan, dinleme durdu" } else { "hey nook: dinleme sürüyor" });
                 }
                 paused = now;
                 paused_at = Some(Instant::now());
+            }
+            // Duruldu ve yarım bir komut yok: mikrofonu bırak
+            if paused && matches!(phase, Phase::Idle | Phase::Skip { .. }) {
+                phase = Phase::Idle;
+                preroll.clear();
+                return false;
             }
             let speech = vad.speech(frame);
             let busy = ENROLLING.load(Ordering::Relaxed) || crate::voice::active() || paused;
@@ -447,9 +452,28 @@ fn run(stop: Arc<AtomicBool>, app: AppHandle) {
                     std::thread::sleep(Duration::from_secs(1));
                 }
             }
-            Ok(()) => return,
+            Ok(()) if stop.load(Ordering::Relaxed) || !paused => return,
+            // Durduruldu: mikrofon kapalıyken iki saniyede bir bak, sürünce yeniden aç
+            Ok(()) => {
+                while should_pause(&app) {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                crate::log::write("info", "hey nook: dinleme sürüyor");
+                paused = false;
+                paused_at = Some(Instant::now());
+            }
         }
     }
+}
+
+/// Oyun, görüşme (başka bir uygulama mikrofonu kullanıyor) ya da kalkan: dinleme durur.
+/// Tam ekran oyunda da durur: doğrulama (Whisper) çekirdekleri kaplayıp oyunu takıltıyordu
+fn should_pause(app: &AppHandle) -> bool {
+    let game = app.state::<Arc<crate::state::Shared>>().game_front.load(Ordering::Relaxed);
+    game || crate::shield::is_on(app) || !crate::privacy::mic_apps().is_empty()
 }
 
 /// Ayara göre dinleyiciyi başlat ya da durdur
@@ -545,6 +569,7 @@ pub fn wake_enroll_save() -> Result<WakeStatus, String> {
         return Err("Örnekler birbirine benzemedi; sessiz bir yerde, aynı şekilde tekrar dene".into());
     }
     save(&Store { templates, base: base.max(0.08) })?;
+    RELOAD.store(true, Ordering::Relaxed);
     refresh();
     Ok(wake_status())
 }

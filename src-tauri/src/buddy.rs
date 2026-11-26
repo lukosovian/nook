@@ -101,7 +101,7 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
                 if slow_at.elapsed() >= SLOW {
                     slow_at = Instant::now();
                     if monitors_at.elapsed() >= MONITOR_REFRESH {
-                        monitors = app.available_monitors().unwrap_or_default();
+                        monitors = crate::window::monitors(&app);
                         monitors_at = Instant::now();
                     }
                     let active = crate::tracker::system_idle().is_some_and(|d| d < ACTIVE_WITHIN);

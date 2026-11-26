@@ -104,14 +104,19 @@ const dropNotifs = (gone: (n: NotifItem) => boolean, label: string) =>
   removeWithUndo(() => useNook.getState().notifications, (notifications) => useNook.setState({ notifications }), gone, label, ACCENT.purple);
 
 /** 0 bugün · 1 dün · 2 daha eski */
-const dayBucket = (at: number) => {
-  const today = new Date().setHours(0, 0, 0, 0);
-  return at >= today ? 0 : at >= today - 86_400_000 ? 1 : 2;
+/** `back` gün önceki gece yarısı */
+const dayStart = (back: number) => {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - back);
+  return d.getTime();
 };
+/** 0 bugün · 1 dün · 2 son yedi gün · 3 daha önce */
+const dayBucket = (at: number) => (at >= dayStart(0) ? 0 : at >= dayStart(1) ? 1 : at >= dayStart(6) ? 2 : 3);
 
 /**
  * Windows bildirimleri ya da (phone) telefondan gelenler: uygulamaya göre gruplu ("Discord · 4"),
- * gruplar gün ayraçlarıyla (Bugün / Dün / Daha eski); gruba tıklayınca bildirimleri açılır.
+ * gruplar yapışkan gün ayraçlarıyla (Bugün / Dün / Bu hafta / Daha önce); gruba tıklayınca bildirimleri açılır.
  */
 function WindowsList({ tabs, phone }: { tabs: React.ReactNode; phone: boolean }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -176,7 +181,9 @@ function WindowsList({ tabs, phone }: { tabs: React.ReactNode; phone: boolean })
             const day = dayBucket(g[0].at);
             return (
               <Fragment key={g[0].app}>
-                {(i === 0 || day !== dayBucket(groups[i - 1][0].at)) && <SectionLabel className="px-1 pt-0.5">{[tt("Bugün"), tt("Dün"), tt("Daha eski")][day]}</SectionLabel>}
+                {(i === 0 || day !== dayBucket(groups[i - 1][0].at)) && (
+                  <SectionLabel className="sticky top-0 z-10 bg-card-hi/95 px-1 pb-0.5 pt-0.5 backdrop-blur-sm">{[tt("Bugün"), tt("Dün"), tt("Bu hafta"), tt("Daha önce")][day]}</SectionLabel>
+                )}
                 <Group
                   items={g}
                   rule={rules?.[g[0].app] ?? "show"}
@@ -213,8 +220,14 @@ const ago = (at: number) => {
   const m = Math.floor((Date.now() - at) / 60_000);
   if (m < 1) return tt("şimdi");
   if (m < 60) return tt("{0} dk", m);
-  const h = Math.floor(m / 60);
-  return h < 24 ? tt("{0} sa", h) : new Date(at).toLocaleDateString(locale(), { day: "numeric", month: "short" });
+  const day = dayBucket(at);
+  if (day === 0) return tt("{0} sa", Math.floor(m / 60));
+  const d = new Date(at);
+  const time = d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  // Dün "dün 23:10", bu hafta "Sal 14:02", daha önce tarih
+  if (day === 1) return tt("dün {0}", time);
+  if (day === 2) return `${d.toLocaleDateString(locale(), { weekday: "short" }).replace(/\.$/, "")} ${time}`;
+  return d.toLocaleDateString(locale(), { day: "numeric", month: "short" });
 };
 
 /** Uygulamanın adına göre sabit bir renk (Discord hep aynı renkte) */

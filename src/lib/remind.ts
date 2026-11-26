@@ -39,6 +39,8 @@ interface Words {
   months: string[];
   /** 12 saatlik yazım: "9am", "9:30 pm" */
   ampm?: boolean;
+  /** Saate bitişen ek: "14:30'da", "saat 9'da" */
+  suffix?: string;
   /** Boş kutunun altındaki örnekler (bu dilde çözülebilen) */
   examples: string[];
 }
@@ -63,6 +65,7 @@ const WORDS: Record<string, Words> = {
     and: "ve",
     week: [["pazartesi", 1], ["sali", 2], ["[çc]ar[şs]amba", 3], ["per[şs]embe", 4], ["cumartesi", 6], ["cuma", 5], ["pazar", 0]],
     months: ["ocak", "[şs]ubat", "mart", "nisan", "mayis", "haziran", "temmuz", "a[ğg]ustos", "eyl[üu]l", "ekim", "kasim", "aralik"],
+    suffix: "['’]?(?:da|de|ta|te|ya|ye|a|e)",
     examples: ["çay 5 dk", "yarın 9:00 sunum", "cuma fatura"],
   },
   en: {
@@ -139,7 +142,8 @@ export function parseRemind(text: string, now = Date.now(), lang = "tr"): Parsed
   else {
     const tail = w.dayWord ? `(?:\\s+(?:${w.dayWord}))?` : "";
     for (const [re, wd] of w.week) if (cut(`(?:${w.every})\\s+(?:${re})${tail}`)) days.push(wd);
-    if (days.length) for (const [re, wd] of w.week) if (cut(`(?:(?:${w.and})\\s+)?(?:${re})${tail}`)) days.push(wd);
+    // Yalnızca "ve" ile bağlananlar: "her salı ve perşembe" (başlıktaki "pazar alışverişi" gün sayılmaz)
+    if (days.length) for (const [re, wd] of w.week) if (cut(`(?:${w.and})\\s+(?:${re})${tail}`)) days.push(wd);
   }
 
   // Süre: "20 dk", "1 saat 30 dk sonra", "1,5 saat", "yarım saat" — hepsi toplanır
@@ -160,11 +164,14 @@ export function parseRemind(text: string, now = Date.now(), lang = "tr"): Parsed
   const H = "([01]?\\d|2[0-3])";
   const M = "([0-5]\\d)";
   const at = `(?:(?:${w.at})\\s+)?`;
+  const sfx = w.suffix ? `(?:${w.suffix})?` : "";
   const pm = (h: number, ap?: string) => (ap === "pm" && h < 12 ? h + 12 : ap === "am" && h === 12 ? 0 : h);
   let m = w.ampm ? cut(`${at}(1[0-2]|0?\\d)(?::${M})?\\s*(am|pm)`) : null;
   if (m) time = [pm(Number(m[1]), m[3]), Number(m[2] ?? 0)];
-  if (!time && (m = cut(`${at}${H}:${M}`))) time = [Number(m[1]), Number(m[2])];
-  if (!time && (m = cut(`(?:${w.at})\\s+${H}(?:\\.${M})?`))) time = [Number(m[1]), Number(m[2] ?? 0)];
+  if (!time && (m = cut(`${at}${H}:${M}${sfx}`))) time = [Number(m[1]), Number(m[2])];
+  if (!time && (m = cut(`(?:${w.at})\\s+${H}(?:\\.${M})?${sfx}`))) time = [Number(m[1]), Number(m[2] ?? 0)];
+  // "sabah 7", "akşam 8'de": sabah/akşam sözcüğü yerinde kalır (aşağıda akşamsa 12 eklenir)
+  if (!time && (m = cut(`(?<=(?:${w.morning}|${w.evening})[\\s\\0])${H}(?:[.:]${M})?${sfx}`))) time = [Number(m[1]), Number(m[2] ?? 0)];
 
   // Tarih: "12.05" (gün.ay), "12.05.2027", "12 mayıs"; ay olamayacaksa ("14.30") saat sayılır
   let date: [number, number, number | null] | null = null;
@@ -197,7 +204,12 @@ export function parseRemind(text: string, now = Date.now(), lang = "tr"): Parsed
     const [d, mo, y] = date;
     const mk = (year: number) => new Date(year, mo - 1, d, h, mi);
     let t = mk(y ?? new Date(now).getFullYear());
-    if (y === null && t.getTime() <= now) t = mk(t.getFullYear() + 1);
+    const isToday = t.toDateString() === new Date(now).toDateString();
+    // Bugünün tarihi, saat yazılmamış ve 09:00 geçmiş: bir sonraki tam saat (gelecek yıla atma)
+    if (isToday && !explicit && t.getTime() <= now) {
+      const n = new Date(now);
+      t = new Date(n.getFullYear(), n.getMonth(), n.getDate(), n.getHours() + 1, 0);
+    } else if (y === null && !isToday && t.getTime() <= now) t = mk(t.getFullYear() + 1);
     if (t.getDate() !== d || t.getTime() <= now) return null;
     return { title: title(), at: t.getTime() };
   }

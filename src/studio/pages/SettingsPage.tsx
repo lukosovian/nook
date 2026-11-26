@@ -3,18 +3,37 @@
  * Ararken bütün kategoriler alt alta süzülerek görünür. "settings:<bölüm>" ile açılınca o bölümün
  * kategorisi seçilir ve bölüme kayar (adadan "Ayarlar › Klavye kısayolları" gibi). Ararken satırlar
  * kategorisini çip olarak taşır; hiçbir şey çıkmazsa en yakın üç satır "Bunu mu aradın?" diye önerilir.
+ * Varsayılandan farklı satırlar mor noktalı, üstüne gelince "Varsayılana dön"; kategoriler kaç ayarın değiştiğini
+ * gösterir (satırlar changed.ts'te).
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { motion } from "motion/react";
-import { Search, Settings, X } from "lucide-react";
+import { RotateCcw, Search, Settings, X } from "lucide-react";
 import { CATS, CategoryBody, catOf, nearestRows, SettingsLook, SettingsNav, useSettingsFilter, type CatId } from "../../components/panels/SettingsPanel";
 import { ACCENT, EmptyState, tintBg, tintText } from "../../components/ui/primitives";
 import { tt } from "../../lib/i18n";
 import { fold } from "../../lib/search";
+import { useNook } from "../../store/nook";
+import { changedRows, isChanged, resetPatch, type ChangedRow } from "../changed";
+import { useCrumb, useFocusRequest } from "../keys";
 import { NavIcon } from "../ui";
+
+/** Değişen satırın noktası (başlığın solunda, kartın iç boşluğunda) ve üstüne gelince görünen geri dön düğmesi */
+const CHANGED_CSS = `
+[data-changed] > span:first-child > span:first-child { position: relative; }
+[data-changed] > span:first-child > span:first-child::before {
+  content: ""; position: absolute; left: -12px; top: 50%; width: 6px; height: 6px; margin-top: -3px;
+  border-radius: 50%; background: ${ACCENT.purple}; box-shadow: 0 0 8px ${tintBg(ACCENT.purple, 60)};
+}
+[data-reset-btn] { opacity: 0; transition: opacity .15s, background .15s, color .15s; }
+[data-row]:hover [data-reset-btn], [data-reset-btn]:focus-visible { opacity: 1; }
+`;
 
 export function SettingsPage({ arg }: { arg: string | null }) {
   const scroller = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  useFocusRequest("settings", input);
   const [query, setQuery] = useState("");
   const [empty, setEmpty] = useState(false);
   const [active, setActive] = useState<CatId>(() => (arg && catOf(arg)) || "general");
@@ -57,6 +76,26 @@ export function SettingsPage({ arg }: { arg: string | null }) {
 
   const shown = q ? CATS : CATS.filter((c) => c.id === active);
 
+  // Başlıktaki yol: "Ayarlar / Bildirimler" (basınca kategorinin başına)
+  const crumb = useRef<{ label: string; onClick?: () => void } | null>(null);
+  useEffect(() => {
+    const c = CATS.find((x) => x.id === active)!;
+    crumb.current = q ? null : { label: c.title, onClick: () => jump(active) };
+    useCrumb.setState({ sub: crumb.current });
+  }, [active, q]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Kapanırken yalnızca kendi yazdığını siler (geçişte yeni sayfa önce açılır)
+  useEffect(() => () => void (useCrumb.getState().sub === crumb.current && useCrumb.setState({ sub: null })), []);
+
+  // Varsayılandan farklı ayarlar: kategori başına sayı ve satırlara konan "geri dön" düğmesinin yerleri
+  const settings = useNook((st) => st.settings);
+  const rows = changedRows();
+  const counts = useMemo(() => {
+    const n: Partial<Record<CatId, number>> = {};
+    rows.forEach((r) => isChanged(settings, r) && (n[r.cat] = (n[r.cat] ?? 0) + 1));
+    return n;
+  }, [settings, rows]);
+  const hosts = useResetHosts(scroller, rows);
+
   return (
     <div className="flex h-full">
       <aside className="flex w-[250px] shrink-0 flex-col border-r border-white/[0.05] px-3 pt-6">
@@ -67,10 +106,11 @@ export function SettingsPage({ arg }: { arg: string | null }) {
         <label className="mx-1 mb-3 flex h-9 items-center gap-2 rounded-[11px] border border-white/[0.07] bg-white/[0.03] px-3 text-label-3 focus-within:border-white/20">
           <Search size={14} />
           <input
+            ref={input}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => e.key === "Escape" && setQuery("")}
-            placeholder={tt("Ayarlarda ara…")}
+            placeholder={`${tt("Ayarlarda ara…")}   Ctrl+F`}
             className="min-w-0 flex-1 bg-transparent text-[12.5px] text-label outline-none placeholder:text-label-3"
           />
           {query && (
@@ -88,10 +128,15 @@ export function SettingsPage({ arg }: { arg: string | null }) {
                 <span className="relative">
                   <NavIcon icon={c.icon} color={c.color} on={on} size={28} />
                 </span>
-                <span className="relative min-w-0 leading-tight">
+                <span className="relative min-w-0 flex-1 leading-tight">
                   <span className={`block truncate text-[12.5px] font-semibold ${on ? "text-label" : "text-label-2"}`}>{c.title}</span>
                   <span className="block truncate text-[10.5px] text-label-3">{c.hint}</span>
                 </span>
+                {!!counts[c.id] && (
+                  <span title={tt("{0} ayar varsayılandan farklı", counts[c.id]!)} className="relative shrink-0 rounded-full px-1.5 py-[1px] text-[10px] font-bold tabular-nums" style={{ background: tintBg(ACCENT.purple, 16), color: tintText(ACCENT.purple) }}>
+                    {counts[c.id]}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -99,6 +144,10 @@ export function SettingsPage({ arg }: { arg: string | null }) {
       </aside>
 
       <div ref={scroller} className="relative min-w-0 flex-1 overflow-y-auto">
+        <style>{CHANGED_CSS}</style>
+        {hosts.map((h) => (
+          <ResetMark key={h.label} host={h.el} row={h.def} />
+        ))}
         <SettingsLook.Provider value="studio">
           <div className="mx-auto max-w-[820px] space-y-8 px-8 pb-16 pt-7">
             {shown.map((c) => (
@@ -147,5 +196,70 @@ export function SettingsPage({ arg }: { arg: string | null }) {
         </SettingsLook.Provider>
       </div>
     </div>
+  );
+}
+
+/**
+ * Ayar satırları (SettingsPanel'in Row'u) hangi ayara bağlı olduğunu bilmez: satırları başlığından tanır,
+ * her birinin denetiminin (sağdaki kutu) başına "geri dön" düğmesi için boş bir yer ekler. Kategori değişip satırlar yeniden çizilince
+ * yeniden bakar.
+ */
+function useResetHosts(scroller: React.RefObject<HTMLDivElement | null>, rows: ChangedRow[]) {
+  const [hosts, setHosts] = useState<{ el: HTMLElement; def: ChangedRow; label: string }[]>([]);
+  useEffect(() => {
+    const root = scroller.current;
+    if (!root) return;
+    const byLabel = new Map(rows.map((r) => [r.label, r]));
+    let raf = 0;
+    const scan = () => {
+      raf = 0;
+      const found: { el: HTMLElement; def: ChangedRow; label: string }[] = [];
+      root.querySelectorAll<HTMLElement>("[data-row][data-label]").forEach((row, i) => {
+        const def = byLabel.get(row.dataset.label!);
+        if (!def) return;
+        const box = row.children[1];
+        if (!box) return;
+        let el = box.querySelector<HTMLElement>(":scope > [data-reset]");
+        if (!el) {
+          el = document.createElement("span");
+          el.dataset.reset = "";
+          el.style.display = "contents";
+          box.prepend(el);
+        }
+        found.push({ el, def, label: `${def.label}#${i}` });
+      });
+      setHosts((prev) => (prev.length === found.length && prev.every((p, i) => p.el === found[i].el) ? prev : found));
+    };
+    scan();
+    const mo = new MutationObserver(() => (raf ||= requestAnimationFrame(scan)));
+    mo.observe(root, { childList: true, subtree: true });
+    return () => {
+      mo.disconnect();
+      cancelAnimationFrame(raf);
+    };
+  }, [scroller, rows]);
+  return hosts;
+}
+
+/** Değişen satırın noktası (satıra yazılan data-changed ile CSS'ten) ve "Varsayılana dön" düğmesi */
+function ResetMark({ host, row }: { host: HTMLElement; row: ChangedRow }) {
+  const on = useNook((st) => isChanged(st.settings, row));
+  useEffect(() => {
+    const row = host.closest("[data-row]");
+    row?.toggleAttribute("data-changed", on);
+    return () => row?.removeAttribute("data-changed");
+  }, [host, on]);
+  if (!on) return null;
+  return createPortal(
+    <button
+      data-reset-btn
+      onClick={() => useNook.getState().updateSettings(resetPatch(row))}
+      title={tt("Varsayılana dön")}
+      aria-label={tt("Varsayılana dön")}
+      className="mr-1.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-label-3 hover:bg-white/[0.07] hover:text-label"
+    >
+      <RotateCcw size={13} strokeWidth={2.4} />
+    </button>,
+    host,
   );
 }

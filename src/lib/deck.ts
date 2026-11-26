@@ -122,6 +122,12 @@ export const DECK_TEMPLATES: DeckTemplate[] = [
   { id: "morning", label: tt("Güne başla"), icon: "sun", color: "#ffd23f", steps: [{ kind: "quick", key: "dark", on: false }, { kind: "brightness", value: 80 }, { kind: "media", action: "toggle" }] },
 ];
 
+/** Takvimdeki "Katıl": toplantı bağlantısını açar, Toplantı modunu çalıştırır (mikrofon kapalı, bir saat sessiz) */
+export async function joinMeeting(link: string) {
+  await openPath(link).catch(() => {});
+  await runKey(DECK_TEMPLATES.find((t) => t.id === "meeting")!);
+}
+
 /** Şablondan yeni, bağımsız bir tuş (adımları kopyalanır) */
 export const keyFromTemplate = (t: DeckTemplate): DeckKey => ({ id: crypto.randomUUID(), label: t.label, icon: t.icon, color: t.color, steps: t.steps.map((s) => ({ ...s })) });
 

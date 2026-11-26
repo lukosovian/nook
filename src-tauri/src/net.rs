@@ -22,6 +22,12 @@ pub fn online_state() -> bool {
     ONLINE.load(Ordering::Relaxed)
 }
 
+/// Bağlantı geri gelince kısa ping (ICMP, 1.1.1.1); ms, yanıt yoksa `None`
+#[tauri::command]
+pub async fn net_ping() -> Option<u32> {
+    tauri::async_runtime::spawn_blocking(imp::ping).await.ok().flatten()
+}
+
 pub fn spawn(app: AppHandle) {
     thread::Builder::new()
         .name("nook-net".into())
@@ -113,6 +119,27 @@ mod imp {
         }
         out
     }
+
+    pub fn ping() -> Option<u32> {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY};
+        unsafe {
+            let h = IcmpCreateFile();
+            if h.is_null() || h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+                return None;
+            }
+            // 1.1.1.1 (ağ bayt sırası)
+            let dest = u32::from_ne_bytes([1, 1, 1, 1]);
+            let data = [0u8; 32];
+            let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>() + data.len() + 8];
+            let n = IcmpSendEcho(h, dest, data.as_ptr() as *const _, data.len() as u16, std::ptr::null(), reply.as_mut_ptr() as *mut _, reply.len() as u32, 1500);
+            IcmpCloseHandle(h);
+            if n == 0 {
+                return None;
+            }
+            let r = std::ptr::read_unaligned(reply.as_ptr() as *const ICMP_ECHO_REPLY);
+            (r.Status == 0).then_some(r.RoundTripTime)
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -123,5 +150,8 @@ mod imp {
     }
     pub fn bluetooth_connected() -> HashSet<String> {
         HashSet::new()
+    }
+    pub fn ping() -> Option<u32> {
+        None
     }
 }

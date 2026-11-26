@@ -48,6 +48,7 @@ import { isLive, useNook } from "../../store/nook";
 import { tt } from "../../lib/i18n";
 import { openStudio } from "../../lib/studio";
 import { installUpdate } from "../../lib/update";
+import { joinMeeting } from "../../lib/deck";
 import { ACCENT, MiniNook, tintBg, tintText } from "../ui/primitives";
 import { CLAUDE_COLOR } from "../../lib/claude";
 import { replyToNotification, useWhatsApp, WA_COLOR } from "../../lib/whatsapp";
@@ -190,12 +191,14 @@ export function ToastView() {
   const sendReply = async () => {
     if (!toast || !text.trim() || sending) return;
     setSending(true);
+    const id = toast.id;
     const ok = await replyToNotification(
       { title: toast.title, app: toast.whatsappChat ? "WhatsApp" : "", replyKey: toast.replyKey },
       text.trim(),
     );
     setSending(false);
-    if (ok) dismiss();
+    // Gönderilirken kart süresi dolup sıradaki geldiyse okunmamış kart kapanmasın
+    if (ok && useNook.getState().toasts[0]?.id === id) dismiss();
   };
 
   return (
@@ -273,8 +276,22 @@ export function ToastView() {
                   )}
                 </div>
 
-                {(canReply || isWa || clickable || call || toast.kind === "update") && (
+                {(canReply || isWa || clickable || call || toast.kind === "update" || toast.join) && (
                   <div className="flex shrink-0 items-center gap-1">
+                    {toast.join && (
+                      <button
+                        onClick={() => {
+                          dismiss();
+                          void joinMeeting(toast.join!);
+                        }}
+                        title={tt("Bağlantıyı aç, mikrofonu kapat ve bir saat sessize al")}
+                        className="flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition-transform active:scale-95"
+                        style={{ background: tintBg(accentColor, 20), borderColor: tintBg(accentColor, 46), color: tintText(accentColor) }}
+                      >
+                        <Video size={11.5} strokeWidth={2.5} />
+                        {tt("Katıl")}
+                      </button>
+                    )}
                     {toast.kind === "update" && (
                       <button
                         onClick={() => {

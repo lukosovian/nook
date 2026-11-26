@@ -178,9 +178,22 @@ class NookBridge(private val act: MainActivity, private val web: WebView) {
 
     // ------------------------------------------------------------ Görseller
 
+    /**
+     * Android 9 ve öncesi: Resimler / İndirilenler'e yazmak depolama izni ister. İzin yoksa sorar ve false
+     * döner (kullanıcı izin verip yeniden dener).
+     */
+    private fun storageOk(): Boolean {
+        if (Build.VERSION.SDK_INT >= 29) return true
+        val perm = android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+        if (act.checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED) return true
+        act.runOnUiThread { act.requestPermissions(arrayOf(perm), MainActivity.STORAGE) }
+        return false
+    }
+
     /** Galeriye kaydeder (Resimler/Nook). Boş dönerse tamam, değilse hata metni. */
     @JavascriptInterface
     fun saveImage(b64: String, name: String): String = try {
+        if (!storageOk()) throw PcLink.NookError(STORAGE_MSG)
         val bytes = Base64.decode(b64, Base64.DEFAULT)
         val mime = if (name.endsWith(".png", true)) "image/png" else "image/jpeg"
         if (Build.VERSION.SDK_INT >= 29) {
@@ -189,16 +202,19 @@ class NookBridge(private val act: MainActivity, private val web: WebView) {
                 put(MediaStore.Images.Media.MIME_TYPE, mime)
                 put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Nook")
             }
-            val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: throw Exception("Galeriye yazılamadı")
+            val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: throw PcLink.NookError("Galeriye yazılamadı")
             ctx.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
         } else {
             @Suppress("DEPRECATION")
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Nook").apply { mkdirs() }
-            File(dir, name).writeBytes(bytes)
+            val file = File(dir, name)
+            file.writeBytes(bytes)
+            // Eski Android'de galeri dosyayı ancak taranınca görür
+            android.media.MediaScannerConnection.scanFile(ctx, arrayOf(file.absolutePath), arrayOf(mime), null)
         }
         ""
     } catch (e: Exception) {
-        e.message ?: "Kaydedilemedi"
+        PcLink.tr(e, "Kaydedilemedi")
     }
 
     /** Android'in paylaş menüsü (WhatsApp'a gönder vb.) */
@@ -240,25 +256,32 @@ class NookBridge(private val act: MainActivity, private val web: WebView) {
     @JavascriptInterface
     fun downloadShelf(id: String, name: String) {
         Thread {
+            // Yarıda kalırsa yarım dosya kalmasın
+            var pending: Uri? = null
+            var file: File? = null
             try {
+                if (!storageOk()) throw PcLink.NookError(STORAGE_MSG)
                 val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
                 val uri: Uri
-                var file: File? = null
                 if (Build.VERSION.SDK_INT >= 29) {
                     val values = ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, name)
                         put(MediaStore.Downloads.MIME_TYPE, mime)
                         put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Nook")
+                        // İnerken başka uygulamalar görmesin; bitince açılır
+                        put(MediaStore.Downloads.IS_PENDING, 1)
                     }
-                    uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw Exception("İndirilenler'e yazılamadı")
+                    uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw PcLink.NookError("İndirilenler'e yazılamadı")
+                    pending = uri
                 } else {
                     @Suppress("DEPRECATION")
                     val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Nook").apply { mkdirs() }
-                    file = File(dir, name)
-                    uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+                    val f = File(dir, name)
+                    file = f
+                    uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
                 }
                 PcLink.getStream(ctx, "/v1/shelf/file?id=" + Uri.encode(id)) { input, size ->
-                    val out = file?.outputStream() ?: ctx.contentResolver.openOutputStream(uri) ?: throw Exception("Dosya yazılamadı")
+                    val out = file?.outputStream() ?: ctx.contentResolver.openOutputStream(uri) ?: throw PcLink.NookError("Dosya yazılamadı")
                     out.use {
                         val buf = ByteArray(64 * 1024)
                         var sent = 0L
@@ -275,11 +298,17 @@ class NookBridge(private val act: MainActivity, private val web: WebView) {
                         }
                     }
                 }
+                pending?.let { ctx.contentResolver.update(it, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) }
+                pending = null
+                file?.let { android.media.MediaScannerConnection.scanFile(ctx, arrayOf(it.absolutePath), arrayOf(mime), null) }
+                file = null
                 emit("download", JSONObject().put("id", id).put("done", true))
                 val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 runCatching { act.startActivity(view) }
             } catch (e: Exception) {
-                emit("download", JSONObject().put("id", id).put("error", e.message ?: "İndirilemedi"))
+                pending?.let { u -> runCatching { ctx.contentResolver.delete(u, null, null) } }
+                file?.let { f -> runCatching { f.delete() } }
+                emit("download", JSONObject().put("id", id).put("error", PcLink.tr(e, "İndirilemedi")))
             }
         }.start()
     }
@@ -299,6 +328,32 @@ class NookBridge(private val act: MainActivity, private val web: WebView) {
     @JavascriptInterface
     fun openNotifAccess() {
         act.startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** Nook Mobil'in kendi bildirimleri (su hatırlatması) gösterilebiliyor mu */
+    @JavascriptInterface
+    fun notifyEnabled(): Boolean = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+
+    /** Bildirim iznini sor (Android 13+); sorulamıyorsa (önceden reddedildi, eski Android) uygulamanın bildirim ayarları */
+    @JavascriptInterface
+    fun askNotify() {
+        act.runOnUiThread {
+            val perm = "android.permission.POST_NOTIFICATIONS"
+            val asked = PcLink.prefs(ctx).getBoolean("askedNotify", false)
+            if (Build.VERSION.SDK_INT >= 33 && act.checkSelfPermission(perm) != android.content.pm.PackageManager.PERMISSION_GRANTED && (!asked || act.shouldShowRequestPermissionRationale(perm))) {
+                PcLink.prefs(ctx).edit().putBoolean("askedNotify", true).apply()
+                act.requestPermissions(arrayOf(perm), MainActivity.NOTIFY)
+            } else {
+                openNotifySettings()
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun openNotifySettings() {
+        val i = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+        else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+        act.runOnUiThread { runCatching { act.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
     }
 
     /** Gelen aramayı PC'den sessize alma izni (Rahatsız Etmeyin erişimi) */
@@ -321,8 +376,24 @@ class NookBridge(private val act: MainActivity, private val web: WebView) {
             .put("queued", runCatching { JSONArray(p.getString("outbox", "[]")).length() }.getOrDefault(0))
             .put("bound", p.getBoolean("notifBound", false))
             .put("water", p.getBoolean("waterOn", true))
+            .put("pushClaude", p.getBoolean("pushClaude", true))
+            .put("pushClip", p.getBoolean("pushClip", true))
+            .put("lockMedia", p.getBoolean("lockMedia", false))
             .toString()
     }
+
+    /** Uygulamanın simgesi (Bildirimler › Uygulamalar listesi): "data:image/png;base64,…" ya da "" */
+    @JavascriptInterface
+    fun appIcon(pkg: String): String = runCatching {
+        val d = ctx.packageManager.getApplicationIcon(pkg)
+        val size = 64
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        d.setBounds(0, 0, size, size)
+        d.draw(android.graphics.Canvas(bmp))
+        val out = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+        "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }.getOrDefault("")
 
     /** Deneme bildirimi PC'ye: sonuç "notiftest" {ok} olayıyla */
     @JavascriptInterface
@@ -378,13 +449,26 @@ class NookBridge(private val act: MainActivity, private val web: WebView) {
             .putBoolean("notifOn", j.optBoolean("on", true))
             .putString("notifMuted", (j.optJSONArray("muted") ?: JSONArray()).toString())
             .putBoolean("waterOn", j.optBoolean("water", true))
+            .putBoolean("pushClaude", j.optBoolean("pushClaude", true))
+            .putBoolean("pushClip", j.optBoolean("pushClip", true))
+            .putBoolean("lockMedia", j.optBoolean("lockMedia", false))
             .apply()
         WaterReceiver.kick(ctx)
+        if (!j.optBoolean("lockMedia", false)) act.runOnUiThread { PcPush.mediaOff(ctx) }
+        NookNotifService.startReplyPoller(ctx)
     }
 
     // ------------------------------------------------------------ Paylaşım (başka uygulamadan "Nook'a gönder")
 
     /** Bekleyen paylaşım: { text } ya da { files: [{ name, size, mime }] }; yoksa "" */
+    /** Simge kısayolu / bildirimden istenen ekran ya da iş (hum, paste, shot, wake, claude, media); yoksa "" */
+    @JavascriptInterface
+    fun takeOpen(): String {
+        val o = act.openReq ?: return ""
+        act.openReq = null
+        return o
+    }
+
     @JavascriptInterface
     fun peekShare(): String = act.shared?.toString() ?: ""
 
@@ -406,7 +490,7 @@ class NookBridge(private val act: MainActivity, private val web: WebView) {
                     val name = f.getString("name")
                     val path = "/v1/file?name=" + Uri.encode(name)
                     var last = 0L
-                    PcLink.postStream(ctx, host, path, { ctx.contentResolver.openInputStream(uris[i]) ?: throw Exception("Dosya açılamadı") }) { sent, size ->
+                    PcLink.postStream(ctx, host, path, { ctx.contentResolver.openInputStream(uris[i]) ?: throw PcLink.NookError("Dosya açılamadı") }) { sent, size ->
                         if (sent == size || sent - last > 512 * 1024) {
                             last = sent
                             emit("upload", JSONObject().put("i", i).put("sent", sent).put("size", size))
@@ -415,13 +499,14 @@ class NookBridge(private val act: MainActivity, private val web: WebView) {
                 }
                 emit("upload", JSONObject().put("done", true))
             } catch (e: Exception) {
-                emit("upload", JSONObject().put("error", e.message ?: "Gönderilemedi"))
+                emit("upload", JSONObject().put("error", PcLink.tr(e, "Gönderilemedi")))
             }
         }.start()
     }
 
     companion object {
         const val TS = "com.tailscale.ipn"
+        const val STORAGE_MSG = "Kaydetmek için depolama iznini ver, sonra yeniden dene."
 
         /** Nook'un açtığı Tailscale'i kapatır (kullanıcı kendisi açtıysa dokunmaz) */
         fun tailscaleOff(ctx: Context): Boolean {

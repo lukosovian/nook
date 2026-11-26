@@ -134,7 +134,8 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
                 // Uyku/hazırda bekleme arası oyun süresine eklenmesin
                 let dt = last_loop.elapsed().min(Duration::from_secs(2));
                 last_loop = Instant::now();
-                let settings = shared.settings();
+                let (hide_in_fullscreen, break_reminder_min, game_intro, game_second_screen, monitor_mode) =
+                    shared.setting(|s| (s.hide_in_fullscreen, s.break_reminder_min, s.game_intro, s.game_second_screen, s.monitor_mode));
                 let alarm = crate::alarm::imminent(&shared);
                 let next = shared.next_alarm.load(Ordering::Relaxed);
                 let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
@@ -149,7 +150,7 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
                 let guard = shared.guard.load(Ordering::Relaxed);
                 // Alarm oyunun üstünde sürekli tutulmaz (oyunu alta atıyordu): vakti gelince ALARM_PEEK kadar görünür,
                 // sonra yalnızca çalar (Esc ile kapanır); oyundan çıkınca adada bekler.
-                let enabled = settings.hide_in_fullscreen && !guard;
+                let enabled = hide_in_fullscreen && !guard;
                 let mut break_due: Option<GamePeek> = None;
                 let detected = imp::fullscreen_monitor(&shared);
 
@@ -170,7 +171,7 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
                         s.peak_mem = s.peak_mem.max(shared.mem.load(Ordering::Relaxed));
                         s.played += dt;
                         let mins = s.played.as_secs() / 60;
-                        let every = settings.break_reminder_min;
+                        let every = break_reminder_min;
                         if every > 0 && mins >= every * (s.breaks + 1) {
                             s.breaks = mins / every;
                             peek_until = Some(Instant::now() + BREAK_PEEK);
@@ -185,7 +186,7 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
                             );
                         }
                         if let Some((_, _, _, exe)) = &next {
-                            if settings.game_intro {
+                            if game_intro {
                                 peek_until = Some(Instant::now() + INTRO_PEEK);
                             }
                             let _ = app.emit("nook://game-start", GamePeek { app: pretty(exe), mins: 0 });
@@ -233,9 +234,9 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
                 *shared.full_screen.lock().unwrap() = full_mon;
 
                 // "Tam ekranda ikinci ekrana geç" açıksa ve başka bir monitör varsa, Nook gizlenmek yerine diğer ekrana geçer
-                let can_move_second = settings.game_second_screen && settings.monitor_mode != MonitorMode::All;
+                let can_move_second = game_second_screen && monitor_mode != MonitorMode::All;
                 if let (true, Some((gl, gt, _, _))) = (can_move_second, full_mon) {
-                    let monitors = app.available_monitors().unwrap_or_default();
+                    let monitors = crate::window::monitors(&app);
                     if let Some(cur_mon) = crate::window::monitor_of(&shared, crate::window::ISLAND, &monitors) {
                         if cur_mon.position().x == gl && cur_mon.position().y == gt {
                             if let Some(other) = monitors.iter().find(|m| !(m.position().x == gl && m.position().y == gt)).cloned() {
@@ -255,8 +256,8 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
                         }
                     }
                 } else if let Some(prev_mon) = game_displaced.take() {
-                    if settings.monitor_mode != MonitorMode::All {
-                        let monitors = app.available_monitors().unwrap_or_default();
+                    if monitor_mode != MonitorMode::All {
+                        let monitors = crate::window::monitors(&app);
                         let cur_mon = crate::window::monitor_of(&shared, crate::window::ISLAND, &monitors);
                         if monitors.iter().any(|m| crate::window::same_monitor(m, &prev_mon))
                             && cur_mon.as_ref().is_none_or(|c| !crate::window::same_monitor(c, &prev_mon))

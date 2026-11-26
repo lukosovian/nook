@@ -23,7 +23,7 @@ import type { Weather } from "../lib/weather";
 import type { Look } from "../lib/look";
 import type { SceneMode } from "../components/shield/catalog";
 import { detectColor } from "../lib/format";
-import { lang as initialLang } from "../lib/i18n";
+import { lang as initialLang, tt } from "../lib/i18n";
 
 /** Olay güdümlü ruh hali (dosya yutma). */
 export type Mood = "idle" | "hungry" | "chewing" | "happy";
@@ -331,6 +331,8 @@ export interface ExtEvent {
   start: number;
   end: number;
   allDay: boolean;
+  /** Görüntülü toplantı bağlantısı (Meet, Teams, Zoom, Webex) */
+  link?: string;
 }
 
 /** Duvar kağıdı döngüsü: seçilen resimler bu sırayla, `everyMin` dakikada bir */
@@ -349,6 +351,8 @@ export interface Settings extends NativeSettings {
   autostart: boolean;
   osd: boolean;
   events: boolean;
+  /** Ekrandan yazı kopyala (kısayolla alan seçilir, yazı bilgisayarda okunup panoya yazılır) */
+  ocr: boolean;
   faceColor: string;
   /** Kullanıcının Nook'a verdiği isim (boş = "Nook") */
   nookName: string;
@@ -419,6 +423,18 @@ export interface Settings extends NativeSettings {
   deckTemplates: { id: string; label: string; icon: string; color: string; steps: import("../lib/deck").DeckStep[] }[];
   /** Nook her gece günün mizahi günlüğünü yazar (Gemini) */
   diary: boolean;
+  /** Pazar akşamı haftanın günlüğü */
+  weeklyDiary: boolean;
+  /** Hızlı aramada "wifi kapat", "ses 30" gibi eylem komutları */
+  searchActions: boolean;
+  /** Toplantı bağlantılı etkinlikte "Katıl" düğmesi */
+  meetingJoin: boolean;
+  /** Sohbette ve sesli komutta tarihli hatırlatıcı kurma */
+  aiReminders: boolean;
+  /** Tarih/saat içeren kopyada "Hatırlatıcı kur" */
+  clipRemind: boolean;
+  /** Otomasyonda odak, takvim ve yağmur tetikleyicileri */
+  autoTriggersPlus: boolean;
   /** Oyundan çıkınca özet kartı */
   gameSummary: boolean;
   /** Nook sıkılınca oyun teklif etsin */
@@ -501,6 +517,12 @@ export interface Settings extends NativeSettings {
   clipAutoClear: number;
   /** Ekran kilitlenince panoyu boşalt */
   clipClearOnLock: boolean;
+  /** Nook Mobil: Claude onay istekleri telefona da bildirim olarak gitsin */
+  phoneClaudeAsks: boolean;
+  /** Nook Mobil: panodaki kayıtlarda "Telefona" düğmesi */
+  phoneClipSend: boolean;
+  /** Nook Mobil: telefonun pili Ayarlar › Telefon'da görünsün */
+  phoneBattery: boolean;
   /** Ekrandan alınan renk hangi biçimde kopyalansın */
   colorFormat: "hex" | "rgb" | "hsl";
   /** HEX'i # olmadan kopyala */
@@ -522,6 +544,15 @@ export interface Settings extends NativeSettings {
   calRemindExt: number;
   /** Uzun süre yüksek işlemci/bellek, dolan disk için uyarı */
   sysAlerts: boolean;
+  /** Kontrol › Pencere düzenleri: açık pencerelerin yerini kaydet, tek tıkla geri koy */
+  winLayouts: boolean;
+  /** Pil bakımı (laptop): şarjda üst sınıra gelince fişi çek, pilde alt sınıra inince şarja tak kartı; haftalık pil sağlığı */
+  batteryCare: boolean;
+  /** Pil bakımı sınırları (%) */
+  batteryHigh: number;
+  batteryLow: number;
+  /** İnternet kopunca kapalı adada "Bağlantı yok · 2 dk" kapsülü, gelince kesinti süresi ve ping kartı */
+  netCapsule: boolean;
   /** Karalama sekmesi bu kadar gün dokunulmazsa kendini temizler (0 = asla) */
   padClear: number;
   /** Çalan şarkının sözleri (lrclib.net'ten) */
@@ -671,6 +702,12 @@ export const DEFAULT_SETTINGS: Settings = {
   dayCloseAt: "21:30",
   deckTemplates: [],
   diary: true,
+  weeklyDiary: true,
+  searchActions: true,
+  meetingJoin: true,
+  aiReminders: true,
+  clipRemind: true,
+  autoTriggersPlus: true,
   gameSummary: true,
   gameIntro: true,
   breakReminderMin: 120,
@@ -739,6 +776,9 @@ export const DEFAULT_SETTINGS: Settings = {
   clipIgnore: ["keepass", "keepassxc", "1password", "bitwarden", "lastpass", "dashlane"],
   clipAutoClear: 0,
   clipClearOnLock: false,
+  phoneClaudeAsks: true,
+  phoneClipSend: true,
+  phoneBattery: true,
   // Varsayılan kapalı: Ctrl+Alt+V Word ve Excel'de Özel Yapıştır; isteyen Ayarlar › Kısayollar'dan açar
   plainPasteShortcut: "",
   colorFormat: "hex",
@@ -758,12 +798,19 @@ export const DEFAULT_SETTINGS: Settings = {
   calCountdown: true,
   calRemindExt: 10,
   sysAlerts: true,
+  winLayouts: true,
+  batteryCare: true,
+  batteryHigh: 80,
+  batteryLow: 20,
+  netCapsule: true,
   padClear: 0,
   lyrics: false,
   liveMask: true,
   liveShortcut: "Ctrl+Alt+L",
   humShortcut: "Ctrl+Alt+M",
   snippetShortcut: "Ctrl+Alt+P",
+  ocr: true,
+  ocrShortcut: "Ctrl+Alt+T",
   humAuto: false,
   wakeWord: false,
   wakeSensitivity: 0.5,
@@ -799,6 +846,8 @@ export interface Toast extends SysEvent {
   call?: PhoneCall | null;
   /** Karta dokununca açılacak Studio bölümü ("settings:Geribildirim" gibi) */
   studio?: string;
+  /** Toplantı bağlantısı: kartta "Katıl" düğmesi */
+  join?: string;
 }
 
 const MAX_SHELF = 24;
@@ -925,6 +974,8 @@ interface NookState {
   dayLog: Record<string, DayLog>;
   /** Nook'un günlükleri (gün → yazı), son iki hafta */
   diary: Record<string, DiaryEntry>;
+  /** Haftalık günlük: haftanın pazartesi günü → yazı */
+  weekDiary: Record<string, DiaryEntry>;
   /** Oyun geçmişi (gün → oyun → oynanan saniye); hiç silinmez */
   gameLog: Record<string, Record<string, number>>;
   /** Günün özeti büyük adada açık */
@@ -1004,7 +1055,11 @@ interface NookState {
   setStats: (stats: StatsPayload) => void;
   setDevices: (devices: DevicesPayload) => void;
   setOsd: (osd: Osd | null) => void;
-  pushToast: (event: SysEvent & { icon?: string | null; ms?: number; replyKey?: string | null; whatsappChat?: string | null; phoneKey?: string | null; call?: PhoneCall | null; studio?: string }) => void;
+  /**
+   * Kartı gösterir; kartın kimliğini döner (sessizde gösterilmediyse null).
+   * `force`: kullanıcının kendi istediği bir işin cevabı — sessiz saatlerde de görünür.
+   */
+  pushToast: (event: SysEvent & { icon?: string | null; ms?: number; replyKey?: string | null; whatsappChat?: string | null; phoneKey?: string | null; call?: PhoneCall | null; studio?: string; join?: string; force?: boolean }) => string | null;
   shiftToast: () => void;
   updateSettings: (patch: Partial<Settings>) => void;
   setFullscreen: (fullscreen: boolean) => void;
@@ -1073,6 +1128,7 @@ interface NookState {
   /** Öndeki uygulamaya bir dakika ekle; kablosuz farenin pilini kaydet */
   logMinute: (app: string | null, mouseBattery: number | null) => void;
   setDiary: (day: string, text: string) => void;
+  setWeekDiary: (week: string, text: string) => void;
   /** Biten oyun oturumunu bugünün oyun geçmişine ekle */
   logGame: (app: string, secs: number) => void;
   setLastOffer: (at: number) => void;
@@ -1126,19 +1182,43 @@ const lazyStorage: PersistStorage<Record<string, unknown>> = {
     const prev = savedState;
     if (prev && Object.keys(st).every((k) => st[k] === prev[k])) return;
     savedState = st;
-    // Ekran görüntüleri büyük — kaydedilmez
-    const chat = (st.chat as ChatItem[] | undefined)?.map(({ image: _image, ...m }) => m);
-    // Bildirim simgeleri (gömülü resim) de: yeniden açılınca uygulamanın baş harfi / küçük Nook görünür
-    const notifications = (st.notifications as NotifItem[] | undefined)?.map(noIcon);
-    const nookNotifs = (st.nookNotifs as NookNotif[] | undefined)?.map(noIcon);
-    const raw = JSON.stringify({ ...value, state: { ...st, chat, notifications, nookNotifs } });
-    // Öbür pencereden gelen kaydı aynen geri yazma (pencereler birbirini uyandırmasın)
-    if (raw === savedRaw) return;
-    savedRaw = raw;
-    localStorage.setItem(name, raw);
+    // Cevap akarken yalnızca sohbet değişir: her kelimede bütün kaydı yazmak (ve öbür pencerelere okutmak) yerine aralıklarla
+    if (prev && Object.keys(st).every((k) => k === "chat" || st[k] === prev[k])) {
+      if (!chatPending) chatTimer = window.setTimeout(flushChat, CHAT_SAVE_MS);
+      chatPending = { name, value };
+      return;
+    }
+    window.clearTimeout(chatTimer);
+    chatPending = null;
+    writeSaved(name, value);
   },
   removeItem: (name) => localStorage.removeItem(name),
 };
+/** Sohbetin kaydı en fazla bu aralıkla yazılır */
+const CHAT_SAVE_MS = 400;
+let chatTimer = 0;
+let chatPending: { name: string; value: { state: Record<string, unknown> } } | null = null;
+function flushChat() {
+  const p = chatPending;
+  chatPending = null;
+  if (p) writeSaved(p.name, p.value);
+}
+if (typeof window !== "undefined") window.addEventListener("pagehide", flushChat);
+/** Sohbetin yazılmamış kaydı var mı (öbür pencerenin kaydı onu ezmesin) */
+export const chatSavePending = () => chatPending !== null;
+function writeSaved(name: string, value: { state: Record<string, unknown> }) {
+  const st = value.state;
+  // Ekran görüntüleri büyük — kaydedilmez
+  const chat = (st.chat as ChatItem[] | undefined)?.map(({ image: _image, ...m }) => m);
+  // Bildirim simgeleri (gömülü resim) de: yeniden açılınca uygulamanın baş harfi / küçük Nook görünür
+  const notifications = (st.notifications as NotifItem[] | undefined)?.map(noIcon);
+  const nookNotifs = (st.nookNotifs as NookNotif[] | undefined)?.map(noIcon);
+  const raw = JSON.stringify({ ...value, state: { ...st, chat, notifications, nookNotifs } });
+  // Öbür pencereden gelen kaydı aynen geri yazma (pencereler birbirini uyandırmasın)
+  if (raw === savedRaw) return;
+  savedRaw = raw;
+  localStorage.setItem(name, raw);
+}
 
 export const useNook = create<NookState>()(
   persist(
@@ -1156,7 +1236,7 @@ export const useNook = create<NookState>()(
       clips: [],
       snippets: [],
       note: "",
-      pads: [{ id: "pad-1", title: "Not 1", text: "", at: Date.now() }],
+      pads: [{ id: "pad-1", title: tt("Not {0}", 1), text: "", at: Date.now() }],
       padId: "pad-1",
       stopwatch: null,
       extEvents: [],
@@ -1217,6 +1297,7 @@ export const useNook = create<NookState>()(
       dayClose: false,
       dayLog: {},
       diary: {},
+      weekDiary: {},
       gameLog: {},
       brief: false,
       notes: false,
@@ -1319,14 +1400,14 @@ export const useNook = create<NookState>()(
         set((s) => {
           if (s.pads.length >= MAX_PADS) return {};
           let n = s.pads.length + 1;
-          while (s.pads.some((p) => p.title === `Not ${n}`)) n++;
-          const pad: Pad = { id: crypto.randomUUID(), title: `Not ${n}`, text: "", at: Date.now() };
+          while (s.pads.some((p) => p.title === tt("Not {0}", n))) n++;
+          const pad: Pad = { id: crypto.randomUUID(), title: tt("Not {0}", n), text: "", at: Date.now() };
           return { pads: [...s.pads, pad], padId: pad.id, note: "" };
         }),
       removePad: (id) =>
         set((s) => {
           const left = s.pads.filter((p) => p.id !== id);
-          const pads = left.length ? left : [{ id: crypto.randomUUID(), title: "Not 1", text: "", at: Date.now() }];
+          const pads = left.length ? left : [{ id: crypto.randomUUID(), title: tt("Not {0}", 1), text: "", at: Date.now() }];
           const padId = s.padId === id ? pads[Math.max(0, s.pads.findIndex((p) => p.id === id) - 1)]?.id ?? pads[0].id : s.padId;
           return { pads, padId, note: pads.find((p) => p.id === padId)?.text ?? "" };
         }),
@@ -1382,11 +1463,18 @@ export const useNook = create<NookState>()(
       setDevices: (devices) => set({ devices }),
       setOsd: (osd) => set({ osd }),
       // Sessizdeyken gösterilmeyen kartlar da geçmişe yazılır (sonradan bakılabilsin)
-      pushToast: (event) =>
-        set((s) => ({
-          nookNotifs: logToast(s.nookNotifs, event),
-          ...(isQuiet(s) && !QUIET_ALLOWED.has(event.kind) && !event.call ? {} : { toasts: event.call ? [{ ...event, id: crypto.randomUUID() }, ...s.toasts].slice(0, 5) : [...s.toasts.slice(0, 1), ...[...s.toasts.slice(1), { ...event, id: crypto.randomUUID() }].slice(s.toasts.length ? -4 : -5)] }),
-        })),
+      pushToast: ({ force, ...event }) => {
+        const id = crypto.randomUUID();
+        let shown = false;
+        set((s) => {
+          shown = !!force || !isQuiet(s) || QUIET_ALLOWED.has(event.kind) || !!event.call;
+          return {
+            nookNotifs: logToast(s.nookNotifs, event),
+            ...(!shown ? {} : { toasts: event.call ? [{ ...event, id }, ...s.toasts].slice(0, 5) : [...s.toasts.slice(0, 1), ...[...s.toasts.slice(1), { ...event, id }].slice(s.toasts.length ? -4 : -5)] }),
+          };
+        });
+        return shown ? id : null;
+      },
       shiftToast: () => set((s) => ({ toasts: s.toasts.slice(1) })),
 
       updateSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
@@ -1548,6 +1636,11 @@ export const useNook = create<NookState>()(
           const keep = Object.keys(s.diary).filter((k) => k !== day).sort().slice(-13);
           return { diary: { ...Object.fromEntries(keep.map((k) => [k, s.diary[k]])), [day]: { text, at: Date.now() } } };
         }),
+      setWeekDiary: (week, text) =>
+        set((s) => {
+          const keep = Object.keys(s.weekDiary).filter((k) => k !== week).sort().slice(-7);
+          return { weekDiary: { ...Object.fromEntries(keep.map((k) => [k, s.weekDiary[k]])), [week]: { text, at: Date.now() } } };
+        }),
       logGame: (app, secs) =>
         set((s) => {
           const key = dayKey();
@@ -1642,6 +1735,7 @@ export const useNook = create<NookState>()(
         dayCloseDay: s.dayCloseDay,
         dayLog: s.dayLog,
         diary: s.diary,
+        weekDiary: s.weekDiary,
         gameLog: s.gameLog,
         lastOffer: s.lastOffer,
         toured: s.toured,

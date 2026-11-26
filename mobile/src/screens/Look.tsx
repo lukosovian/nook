@@ -68,7 +68,7 @@ export function LookScreen({ pairing, status, conn, onBack }: { pairing: Pairing
 
   return (
     <div className="safe flex min-h-screen flex-col gap-4 px-4 pb-8">
-      <TopBar title="Görünüm" nook="look" onBack={onBack} />
+      <TopBar title="Görünüm" nook="look" onBack={() => history.back()} />
 
       <section className="flex flex-col items-center gap-3 pt-2">
         <div className={online ? "" : "opacity-60 grayscale"}>

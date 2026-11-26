@@ -1,6 +1,8 @@
 /** Kısayol tuşlarının simgeleri: masaüstünde ve Nook Mobil'de aynı adlarla (yalnızca simge, başka bağımlılık yok) */
 import {
   AppWindow,
+  CalendarClock,
+  CloudRain,
   BellOff,
   Bluetooth,
   Camera,
@@ -67,4 +69,6 @@ export const DECK_ICONS: Record<string, LucideIcon> = {
   quiet: BellOff,
   clock: Clock,
   phone: Smartphone,
+  calendar: CalendarClock,
+  rain: CloudRain,
 };

@@ -84,11 +84,15 @@ pub fn restore_on_exit() {
 fn keep_zero_loop(list: &'static Mutex<Vec<(String, f32)>>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(400));
-        let ids: Vec<String> = list.lock().unwrap().iter().map(|(i, _)| i.clone()).collect();
+        // Liste tutulurken indir: kalkan tam o arada kapanıp seviyeleri geri verirse yeniden 0'a çekilmesin
+        let guard = list.lock().unwrap();
+        let ids: Vec<String> = guard.iter().map(|(i, _)| i.clone()).collect();
         if ids.is_empty() {
             break;
         }
-        if crate::quick::keep_zero(&ids) {
+        let lowered = crate::quick::keep_zero(&ids);
+        drop(guard);
+        if lowered {
             crate::log::write("info", "mikrofon seviyesi yükselmişti, yeniden 0");
         }
     });

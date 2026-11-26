@@ -1228,17 +1228,190 @@ pub fn tmdb_add_blocking(tmdb_id: u64, media_type: String) -> Result<String, Str
     }
 }
 
-/// Argus'u kurar: Argus'un kendi kurulum betiği (Git yoksa kurar, Argus'u masaüstüne indirir,
-/// kısayol ekler, ilk kez açar) görünür bir pencerede çalışır — soru sorarsa kullanıcı cevaplar.
+/// Argus'u kurar (eski "ARGUS Kur.bat"ın yaptığı, betiksiz): Git yoksa sorup winget ile kurar,
+/// Argus'u masaüstüne indirir (git clone görünür bir pencerede), kısayol ekler, ilk kez açar.
+/// Sorular ve hatalar Windows ileti kutusuyla; iş arka planda sürer, komut hemen döner.
 #[tauri::command]
 pub fn argus_install() -> Result<(), String> {
     if argus_dir().is_some() {
         return Err("Argus zaten kurulu".into());
     }
-    let bat = std::env::temp_dir().join("ARGUS Kur.bat");
-    std::fs::write(&bat, include_bytes!("../argus-kur.bat")).map_err(|e| e.to_string())?;
-    Command::new("cmd").args(["/c", "start", "ARGUS Kurulum"]).arg(&bat).spawn().map_err(|e| e.to_string())?;
-    Ok(())
+    #[cfg(windows)]
+    {
+        std::thread::Builder::new().name("nook-argus-install".into()).spawn(install::run).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    Err("yalnızca Windows".into())
+}
+
+#[cfg(windows)]
+mod install {
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// Komutun çıktısı kullanıcıya görünsün (git/winget kendi pencerelerinde ilerler)
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+    const GIT_PAGE: &str = "https://git-scm.com/download/win";
+    const REPO: &str = "https://github.com/lukosovian/argus.git";
+
+    /// Windows'un dili Türkçe değilse iletiler İngilizce
+    fn english() -> bool {
+        use winreg::enums::HKEY_CURRENT_USER;
+        let loc = winreg::RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Control Panel\International")
+            .and_then(|k| k.get_value::<String, _>("LocaleName"))
+            .unwrap_or_default();
+        !loc.to_ascii_lowercase().starts_with("tr")
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    /// İleti kutusu; `ask` ise Evet/Hayır sorar ve Evet'e true döner
+    fn message(en: bool, text: &str, ask: bool) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
+        let title = wide(if en { "ARGUS Setup" } else { "ARGUS Kurulum" });
+        let flags = MB_TOPMOST | MB_SETFOREGROUND | if ask { MB_YESNO | MB_ICONQUESTION } else { MB_OK | MB_ICONINFORMATION };
+        unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), title.as_ptr(), flags) == IDYES }
+    }
+
+    /// PATH'te (ya da bilinen kurulum yerlerinde) bulunan program
+    fn find(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path).map(|d| d.join(name)).chain(extra.iter().cloned()).find(|p| p.symlink_metadata().is_ok())
+    }
+
+    fn git() -> Option<PathBuf> {
+        // Git yeni kurulduysa Nook'un PATH'i eskidir: bilinen yerlere de bak
+        let mut extra = Vec::new();
+        for var in ["ProgramFiles", "ProgramW6432"] {
+            if let Some(pf) = std::env::var_os(var) {
+                extra.push(PathBuf::from(pf).join(r"Git\cmd\git.exe"));
+            }
+        }
+        if let Some(la) = std::env::var_os("LOCALAPPDATA") {
+            extra.push(PathBuf::from(la).join(r"Programs\Git\cmd\git.exe"));
+        }
+        find("git.exe", &extra)
+    }
+
+    fn winget() -> Option<PathBuf> {
+        let extra: Vec<PathBuf> = std::env::var_os("LOCALAPPDATA").map(|la| PathBuf::from(la).join(r"Microsoft\WindowsApps\winget.exe")).into_iter().collect();
+        find("winget.exe", &extra)
+    }
+
+    fn open_page() {
+        let _ = crate::shell::open_path_now(GIT_PAGE.into());
+    }
+
+    /// Görünür pencerede çalıştırır, bitmesini bekler; başarılı mı
+    fn visible(exe: &Path, args: &[&str]) -> bool {
+        Command::new(exe).args(args).creation_flags(CREATE_NEW_CONSOLE).status().is_ok_and(|s| s.success())
+    }
+
+    pub fn run() {
+        let en = english();
+        let Some(home) = super::home() else { return };
+        let target = home.join("Desktop").join("ARGUS");
+        if target.exists() {
+            let text = if en {
+                format!("ARGUS already seems to be installed in the \"{}\" folder.\nTo open/update it, double-click the ARGUS shortcut on your desktop.", target.display())
+            } else {
+                format!("ARGUS zaten \"{}\" klasöründe kurulu görünüyor.\nAçmak/güncellemek için masaüstündeki ARGUS kısayoluna çift tıkla.", target.display())
+            };
+            message(en, &text, false);
+            return;
+        }
+
+        // 1) Git bu bilgisayarda kurulu mu?
+        let git = match git() {
+            Some(g) => g,
+            None => {
+                let Some(winget) = winget() else {
+                    open_page();
+                    let text = if en {
+                        "To download ARGUS, a program called \"Git\" is needed first, and this computer has no automatic install tool.\n\n1. On the page that just opened, click \"64-bit Git for Windows Setup\"\n2. Run the downloaded file and click \"Next\" through all the steps\n3. Then press \"Install Argus\" on the Argus card in Nook's Modules again"
+                    } else {
+                        "ARGUS'u indirmek için önce \"Git\" adlı bir program gerekiyor; bu bilgisayarda otomatik kurulum aracı da yok.\n\n1. Açılan sayfada \"64-bit Git for Windows Setup\" bağlantısına tıkla\n2. İnen dosyayı çalıştır, hepsine \"Next\" diyerek geç\n3. Sonra Nook'ta Modüller › Argus kartındaki \"Argus'u kur\" düğmesine tekrar bas"
+                    };
+                    message(en, text, false);
+                    return;
+                };
+                let text = if en {
+                    "To download ARGUS, a program called \"Git\" is needed first, and it wasn't found on this computer.\n\nShall I install Git automatically now? A Windows User Account Control window may open; if it does, choose \"Yes\"."
+                } else {
+                    "ARGUS'u indirmek için önce \"Git\" adlı bir program gerekiyor, bu bilgisayarda bulunamadı.\n\nGit'i şimdi otomatik kurayım mı? Windows Kullanıcı Hesabı Denetimi penceresi açılabilir, çıkarsa \"Evet\" de."
+                };
+                if !message(en, text, true) {
+                    let text = if en {
+                        format!("OK, nothing was installed. After installing Git from {GIT_PAGE}, press \"Install Argus\" on the Argus card in Nook's Modules again.")
+                    } else {
+                        format!("Tamam, bir şey kurulmadı. Git'i {GIT_PAGE} adresinden kurduktan sonra Nook'ta Modüller › Argus kartındaki \"Argus'u kur\" düğmesine tekrar bas.")
+                    };
+                    message(en, &text, false);
+                    return;
+                }
+                let ok = visible(&winget, &["install", "--id", "Git.Git", "-e", "--source", "winget", "--silent", "--accept-package-agreements", "--accept-source-agreements"]);
+                match git().filter(|_| ok) {
+                    Some(g) => g,
+                    None => {
+                        open_page();
+                        let text = if en {
+                            "Automatic install failed. Continue from the page that just opened to install Git by hand; when it's done, press \"Install Argus\" on the Argus card in Nook's Modules again."
+                        } else {
+                            "Otomatik kurulum başarısız oldu. Git'i elle kurmak için açılan sayfadan devam et; kurulum bitince Nook'ta Modüller › Argus kartındaki \"Argus'u kur\" düğmesine tekrar bas."
+                        };
+                        message(en, text, false);
+                        return;
+                    }
+                }
+            }
+        };
+
+        // 2) ARGUS'u indir
+        if !visible(&git, &["clone", REPO, &target.to_string_lossy()]) {
+            let text = if en {
+                "Something went wrong while downloading ARGUS - it's usually an internet connection problem. Once it's fixed, press \"Install Argus\" on the Argus card in Nook's Modules again."
+            } else {
+                "ARGUS indirilirken bir sorun oldu - genelde internet bağlantısı sorunudur. Düzelince Nook'ta Modüller › Argus kartındaki \"Argus'u kur\" düğmesine tekrar bas."
+            };
+            message(en, text, false);
+            return;
+        }
+
+        // 3) Masaüstü kısayolu ve ilk açılış (ilk seferde gerekli dosyalar da iner, birkaç dakika sürebilir)
+        let exe = target.join("ARGUS.exe");
+        if exe.exists() {
+            if let Some(desktop) = super::desktops().into_iter().find(|d| d.is_dir()) {
+                let _ = shortcut(&desktop.join("ARGUS.lnk"), &exe, &target);
+            }
+            let _ = crate::shell::open_path_now(exe.to_string_lossy().into_owned());
+        } else {
+            let _ = crate::shell::open_path_now(target.to_string_lossy().into_owned());
+        }
+    }
+
+    /// Kısayol: ARGUS.exe (terminal açmadan logolu açılış penceresi); varsa dokunulmaz
+    fn shortcut(lnk: &Path, exe: &Path, dir: &Path) -> windows::core::Result<()> {
+        use windows::core::{Interface, HSTRING};
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        if lnk.exists() {
+            return Ok(());
+        }
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(&HSTRING::from(exe.as_os_str()))?;
+            link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))?;
+            link.SetIconLocation(&HSTRING::from(exe.as_os_str()), 0)?;
+            link.SetDescription(&HSTRING::from("ARGUS"))?;
+            link.cast::<IPersistFile>()?.Save(&HSTRING::from(lnk.as_os_str()), true)
+        }
+    }
 }
 
 /// Argus uygulamasını açar (zaten açıksa false döner).
@@ -1248,7 +1421,7 @@ pub fn argus_open() -> Result<bool, String> {
     if server_up() {
         return Ok(false);
     }
-    crate::shell::open_path(dir.join("ARGUS.exe").to_string_lossy().into_owned())?;
+    crate::shell::open_path_now(dir.join("ARGUS.exe").to_string_lossy().into_owned())?;
     Ok(true)
 }
 

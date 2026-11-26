@@ -20,11 +20,21 @@ class MainActivity : TauriActivity() {
   /** Başka uygulamadan "Nook'a gönder" ile gelenler (web tarafı peekShare ile okur) */
   var shared: JSONObject? = null
   var sharedUris: List<Uri> = emptyList()
+  /** Simge kısayolundan ya da bildirimden istenen ekran/iş (nook-mobile://open/hum); web tarafı takeOpen ile alır */
+  var openReq: String? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     readShare(intent)
+    readOpen(intent)
+  }
+
+  private fun readOpen(intent: Intent?): Boolean {
+    val d = intent?.data ?: return false
+    if (d.scheme != "nook-mobile" || d.host != "open") return false
+    openReq = d.lastPathSegment ?: return false
+    return true
   }
 
   override fun onWebViewCreate(webView: WebView) {
@@ -39,6 +49,7 @@ class MainActivity : TauriActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     if (readShare(intent)) bridge?.emit("share")
+    if (readOpen(intent)) bridge?.emit("open")
   }
 
   @Suppress("DEPRECATION")
@@ -74,6 +85,16 @@ class MainActivity : TauriActivity() {
 
   companion object {
     const val PICK_FILES = 31
+    /** İzin istekleri: bildirim (su hatırlatması), eski Android'de depolama */
+    const val NOTIFY = 7
+    const val STORAGE = 8
+  }
+
+  /** Bildirim izni cevaplandı: ana ekrandaki uyarı kartı tazelensin */
+  @Deprecated("requestPermissions")
+  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode == NOTIFY) bridge?.emit("notifyperm")
   }
 
   override fun onStart() {
@@ -81,6 +102,8 @@ class MainActivity : TauriActivity() {
     alarm(false)
     if (androidx.core.app.NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)) NookNotifService.rebind(this)
     WaterReceiver.kick(this)
+    // PC'den haberler (Claude onayı, pano, telefonu bul): bildirim erişimi yoksa yoklama uygulama açıkken başlar
+    NookNotifService.startReplyPoller(applicationContext)
     askNotifyPermission()
     bridge?.emit("resume")
   }
@@ -112,7 +135,7 @@ class MainActivity : TauriActivity() {
     if (p.getBoolean("askedNotify", false)) return
     if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
     p.edit().putBoolean("askedNotify", true).apply()
-    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
+    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), NOTIFY)
   }
 
   private fun alarm(on: Boolean) {

@@ -5,7 +5,7 @@
  * - Özel alışkanlıklar: hatırlatma aralığı (Kapalı = hatırlatma yok).
  * Su, göz ve esneme ayarlardan yönetilir (waterEvery, eyeBreak, stretchBreak); her satırda tek denetim var.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   BookOpen,
@@ -114,11 +114,15 @@ export function HabitsPanel() {
   const [newIcon, setNewIcon] = useState("sparkle");
   const [newInterval, setNewInterval] = useState(60);
 
+  // Son basışın saati: önceki basışın saati yenisini erken kapatmasın
+  const sessionTimer = useRef(0);
+  useEffect(() => () => window.clearTimeout(sessionTimer.current), []);
   const startSession = (id: "eyes" | "stretch") => {
     setActiveSession(id);
     playSfx("happy", true);
     triggerReminder(id === "eyes" ? "eye" : "stretch");
-    window.setTimeout(() => setActiveSession(null), 4000);
+    window.clearTimeout(sessionTimer.current);
+    sessionTimer.current = window.setTimeout(() => setActiveSession(null), 4000);
   };
 
   const add = (e: React.FormEvent) => {

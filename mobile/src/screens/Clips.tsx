@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { ClipboardPaste, Copy, FileText, Image as ImageIcon, Pin, Send, X } from "lucide-react";
 import { cached, clipImage, getClips, phoneClipboard, sendToPcClipboard, type Pairing, type PcClip } from "../lib/pc";
 import { queue } from "../lib/outbox";
-import { errText, tintBg, TopBar, useBackButton, useToast } from "../ui";
+import { errText, OnBack, tintBg, TopBar, useBackButton, useToast } from "../ui";
 import { ZoomImage } from "../Zoom";
 import type { Conn } from "../App";
 
@@ -146,6 +146,12 @@ export function ClipsScreen({ pairing, conn, onBack }: { pairing: Pairing; conn:
       <AnimatePresence>
         {image && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="safe fixed inset-0 z-50 flex flex-col bg-black">
+            <OnBack
+              run={() => {
+                URL.revokeObjectURL(image);
+                setImage(null);
+              }}
+            />
             <div className="flex justify-end px-4 pb-2">
               <button
                 onClick={() => {

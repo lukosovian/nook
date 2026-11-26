@@ -9,7 +9,7 @@ import { useNook, type NowPlaying } from "../../store/nook";
 import { Equalizer } from "../media/Equalizer";
 import { NextGlyph, PauseGlyph, PlayGlyph, PrevGlyph } from "../ui/glyphs";
 import { ACCENT, EmptyState, MiniNook, tintBg, tintText } from "../ui/primitives";
-import { pct, tt } from "../../lib/i18n";
+import { pct, tt, dec } from "../../lib/i18n";
 
 export function MediaPanel() {
   const media = useNook((s) => s.media);
@@ -233,7 +233,7 @@ function LyricsLayout({ media }: { media: NowPlaying }) {
   );
 }
 
-/** Zaman damgalı sözler: şu anki satır ortada ve parlak; kayma düğmeleri sağ altta */
+/** Zaman damgalı sözler: şu anki satır ortada ve parlak; kayma çubuğu sözlerin üstüne gelince altta açılır */
 function LyricsView({ media }: { media: NowPlaying }) {
   const { lyrics, loading, key, retry } = useLyrics();
   const box = useRef<HTMLDivElement>(null);
@@ -241,6 +241,17 @@ function LyricsView({ media }: { media: NowPlaying }) {
   const latest = useRef(media);
   latest.current = media;
   const lines = lyrics?.kind === "synced" ? lyrics.lines : null;
+  // Kaydırma düğmesine basınca ortada kısa bir "kaydırıldı"
+  const [shifted, setShifted] = useState(0);
+  useEffect(() => {
+    if (!shifted) return;
+    const t = window.setTimeout(() => setShifted(0), 900);
+    return () => window.clearTimeout(t);
+  }, [shifted]);
+  const shift = (ms: number) => {
+    shiftLyrics(key, ms);
+    setShifted(Date.now());
+  };
 
   useEffect(() => {
     if (!lines) return;
@@ -286,7 +297,7 @@ function LyricsView({ media }: { media: NowPlaying }) {
 
   const off = lyricOffset(key);
   return (
-    <div className="relative min-h-0 flex-1 overflow-hidden rounded-[14px] bg-well">
+    <div className="group relative min-h-0 flex-1 overflow-hidden rounded-[14px] bg-well">
       <div ref={box} className="no-scrollbar relative h-full overflow-y-auto px-3" style={{ maskImage: "linear-gradient(transparent, black 30%, black 70%, transparent)" }}>
         {/* Boşluk kutunun yüksekliğine göre: yüzde padding genişliğe göre hesaplanıp kutuyu taşırıyordu */}
         <div aria-hidden className="h-1/2" />
@@ -308,15 +319,22 @@ function LyricsView({ media }: { media: NowPlaying }) {
         ))}
         <div aria-hidden className="h-1/2" />
       </div>
-      <div className="absolute bottom-1.5 right-1.5 flex items-center gap-0.5 rounded-full bg-black/60 px-1 py-[1px] text-[9.5px] tabular-nums text-label-3">
-        <button onClick={() => shiftLyrics(key, -500)} title={tt("Sözler geç kalıyor: geri al")} className="rounded-full px-1 hover:text-label">−0,5</button>
-        {off !== 0 && (
-          <button onClick={() => shiftLyrics(key, 0)} title={tt("Kaymayı sıfırla")} className="flex items-center gap-0.5 rounded-full px-1 text-label-2 hover:text-label">
+      <div
+        className={`absolute inset-x-1.5 bottom-1.5 flex h-[22px] items-center justify-between rounded-full px-1 text-[9.5px] tabular-nums transition-opacity duration-200 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 ${shifted ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        style={{ background: `color-mix(in srgb, ${ACCENT.pink} 14%, rgb(0 0 0 / 0.75))`, color: tintText(ACCENT.pink) }}
+      >
+        <button onClick={() => shift(-500)} title={tt("Sözler geç kalıyor: geri al")} className="rounded-full px-1.5 opacity-80 hover:opacity-100">‹ {tt("−{0} sn", dec(0.5))}</button>
+        {shifted ? (
+          <span className="font-semibold">{tt("kaydırıldı")}</span>
+        ) : off !== 0 ? (
+          <button onClick={() => shift(0)} title={tt("Kaymayı sıfırla")} className="flex items-center gap-1 rounded-full px-1 font-semibold">
+            {tt("Sözler")} · {tt("{0} sn", `${off > 0 ? "+" : ""}${dec(off / 1000)}`)}
             <RotateCcw size={8} strokeWidth={2.6} />
-            {(off / 1000).toFixed(1).replace(".", ",")} sn
           </button>
+        ) : (
+          <span className="font-semibold">{tt("Sözler")} · {tt("senkron")}</span>
         )}
-        <button onClick={() => shiftLyrics(key, 500)} title={tt("Sözler erken akıyor: ileri al")} className="rounded-full px-1 hover:text-label">+0,5</button>
+        <button onClick={() => shift(500)} title={tt("Sözler erken akıyor: ileri al")} className="rounded-full px-1.5 opacity-80 hover:opacity-100">{tt("+{0} sn", dec(0.5))} ›</button>
       </div>
       <span className="absolute left-2 top-1 text-[8.5px] text-label-3/70">lrclib.net</span>
     </div>

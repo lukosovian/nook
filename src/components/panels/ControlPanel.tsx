@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
-import { AppWindow, Bluetooth, Power, ChevronLeft, ChevronRight, Eye, EyeOff, Headphones, Lock, Mic, MicOff, Moon, MonitorOff, Pin, SlidersHorizontal, Speaker, Sun, SunDim, Volume1, Volume2, VolumeX, Wifi, WifiOff, type LucideIcon } from "lucide-react";
+import { AppWindow, Bluetooth, LayoutPanelLeft, Power, ChevronLeft, ChevronRight, Eye, EyeOff, Headphones, Lock, Mic, MicOff, Moon, MonitorOff, Pin, SlidersHorizontal, Speaker, Sun, SunDim, Volume1, Volume2, VolumeX, Wifi, WifiOff, type LucideIcon } from "lucide-react";
 import { brightnessGet, brightnessSet, fileIcon, mixerList, mixerOutput, mixerSet, quickAction, quickInput, quickOutput, quickSet, quickState, quickVolume, type AppVolume, type AudioOutput, type QuickKey, type QuickState } from "../../lib/bridge";
 import { useNook } from "../../store/nook";
 import { spring } from "../../lib/motion";
 import { ACCENT, Dropdown, EmptyState, SectionLabel, tintBg, tintText } from "../ui/primitives";
 import { tt } from "../../lib/i18n";
 import { PowerTimerView } from "./PowerTimerView";
+import { WinLayoutsView } from "./WinLayoutsView";
 import { shortLeft, usePowerTimer } from "../../lib/powerTimer";
 
 /**
@@ -30,6 +31,8 @@ export function ControlPanel() {
   // Önizlemede ?mixer ile doğrudan uygulama sesi açılır
   const [mixer, setMixer] = useState(() => import.meta.env.DEV && new URLSearchParams(location.search).has("mixer"));
   const [timerOpen, setTimerOpen] = useState(() => import.meta.env.DEV && new URLSearchParams(location.search).has("timer"));
+  const [layoutsOpen, setLayoutsOpen] = useState(() => import.meta.env.DEV && new URLSearchParams(location.search).has("layouts"));
+  const layoutsOn = useNook((st) => st.settings.winLayouts);
   const timer = usePowerTimer((st) => st.timer);
   const verify = useRef(0);
 
@@ -83,6 +86,7 @@ export function ControlPanel() {
   const tiles = (s?.wifi != null ? 1 : 0) + (s?.bluetooth != null ? 1 : 0) + (nextOutput ? 1 : 0) + (vol == null ? 1 : 0) + 2;
   if (mixer) return <AppMixer onBack={() => setMixer(false)} />;
   if (timerOpen) return <PowerTimerView onBack={() => setTimerOpen(false)} />;
+  if (layoutsOpen && layoutsOn) return <WinLayoutsView onBack={() => setLayoutsOpen(false)} />;
   return (
     <div className="flex h-full flex-col gap-2">
       {/* Üstte yatay ses ve parlaklık kartları */}
@@ -147,6 +151,11 @@ export function ControlPanel() {
           tip={tt("Bilgisayarı belli bir süre sonra kapat, yeniden başlat ya da uyut")}
           onClick={() => setTimerOpen(true)}
         />
+        {layoutsOn && (
+          <div className="col-span-2 grid">
+            <ActionRow label={tt("Pencere düzenleri")} icon={LayoutPanelLeft} color={ACCENT.blue} tip={tt("Açık pencerelerin yerini kaydet, tek tıkla geri koy")} onClick={() => setLayoutsOpen(true)} />
+          </div>
+        )}
       </div>
       {error && (
         <p className="shrink-0 truncate text-[10.5px] text-red/90" title={error}>

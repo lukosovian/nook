@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Bell, BellOff, ChevronLeft, ChevronRight, Hourglass, Link2, Plus, Repeat, X } from "lucide-react";
+import { Bell, BellOff, ChevronLeft, ChevronRight, Hourglass, Link2, Plus, Repeat, Video, X } from "lucide-react";
 import { useScrollMemory } from "../../hooks/useScrollMemory";
 import { spring } from "../../lib/motion";
 import { dayKey, occursOn, remindAt, useNook, type CalEvent, type EventRepeat, type ExtEvent } from "../../store/nook";
@@ -8,6 +8,7 @@ import { ACCENT, tintBg, tintText } from "../ui/primitives";
 import { tt, locale } from "../../lib/i18n";
 import { nextCountdowns } from "../../lib/countdown";
 import { extDays } from "../../lib/ics";
+import { joinMeeting } from "../../lib/deck";
 
 const COLOR = ACCENT.blue;
 /** Abone takvimden (Google/Outlook) gelenler */
@@ -78,7 +79,10 @@ export function CalendarPanel() {
     const shift = (first.getDay() + 6) % 7;
     return Array.from({ length: 42 }, (_, i) => new Date(month.getFullYear(), month.getMonth(), 1 - shift + i));
   }, [month]);
-  const weekdays = useMemo(() => cells.slice(0, 7).map((d) => d.toLocaleDateString(locale(), { weekday: "narrow" })), [cells]);
+  // Kısa gün adları (Pzt Sal Çar…): tek harf Türkçede karışıyordu (P/P, C/C)
+  const weekdays = useMemo(() => cells.slice(0, 7).map((d) => d.toLocaleDateString(locale(), { weekday: "short" }).replace(/\.$/, "").slice(0, 3)), [cells]);
+  // Bugün bu ızgaradaysa sütun başlığı vurgulu
+  const todayCol = cells.some((c) => dayKey(c) === today) ? (new Date().getDay() + 6) % 7 : -1;
 
   const go = (n: number) => setMonth((m) => new Date(m.getFullYear(), m.getMonth() + n, 1));
   const pick = (d: Date) => {
@@ -113,20 +117,31 @@ export function CalendarPanel() {
             <ChevronRight size={12} strokeWidth={2.6} />
           </button>
         </div>
-        <div className="grid grid-cols-7 text-center text-[9px] font-medium uppercase text-label-3">
+        <div className="grid grid-cols-7 text-center text-[9px] font-medium text-label-3">
           {weekdays.map((w, i) => (
-            <span key={i}>{w}</span>
+            <span
+              key={i}
+              className="rounded-t-[5px] py-px"
+              style={{ background: i > 4 ? tintBg(COLOR, 6) : undefined, ...(i === todayCol ? { color: tintText(COLOR), fontWeight: 700 } : {}) }}
+            >
+              {w}
+            </span>
           ))}
         </div>
-        <div className="mt-0.5 grid min-h-0 flex-1 grid-cols-7 grid-rows-6">
-          {cells.map((c) => {
+        <div className="grid min-h-0 flex-1 grid-cols-7 grid-rows-6">
+          {cells.map((c, i) => {
             const k = dayKey(c);
             const other = c.getMonth() !== month.getMonth();
             const sel = k === day;
             const isToday = k === today;
             const busy = busyDays.has(k) || repeating.some((e) => occursOn(e, k));
             return (
-              <button key={k} onClick={() => pick(c)} className="relative flex items-center justify-center">
+              <button
+                key={k}
+                onClick={() => pick(c)}
+                className={`relative flex items-center justify-center ${i >= 35 ? "rounded-b-[5px]" : ""}`}
+                style={i % 7 > 4 ? { background: tintBg(COLOR, 6) } : undefined}
+              >
                 {/* Hücre ne kadar büyürse büyüsün (tam ekran) seçim yuvarlak kalır, noktalar sayının altında */}
                 <span className="relative flex h-[22px] w-[22px] items-center justify-center">
                 {sel && <motion.span layoutId="cal-sel" className="absolute inset-0 rounded-full" style={{ background: tintBg(COLOR, 30) }} transition={spring.pop} />}
@@ -181,6 +196,7 @@ function DayList({ list, ext, day }: { list: CalEvent[]; ext: ExtEvent[]; day: s
   const scroller = useRef<HTMLDivElement>(null);
   useScrollMemory("calendar", scroller);
   const alarms = useNook((s) => s.alarms);
+  const joinOn = useNook((s) => s.settings.meetingJoin);
   return (
     <div ref={scroller} className="min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
       {!list.length && !ext.length && <p className="pt-4 text-center text-[11px] text-label-3">{tt("Bu gün boş")}</p>}
@@ -195,7 +211,20 @@ function DayList({ list, ext, day }: { list: CalEvent[]; ext: ExtEvent[]; day: s
             {(e.day === day && e.time) || tt("Gün")}
           </span>
           <span className="min-w-0 flex-1 truncate text-[11.5px] text-label">{e.title}</span>
-          <Link2 size={10} strokeWidth={2.4} className="shrink-0" style={{ color: tintText(EXT) }} />
+          {/* Toplantı bağlantısı varsa ve bitmediyse: bağlantıyı açar, Toplantı modunu çalıştırır */}
+          {joinOn && e.link && Math.max(e.end, e.start + 3600_000) > Date.now() ? (
+            <button
+              onClick={() => void joinMeeting(e.link!)}
+              title={tt("Bağlantıyı aç, mikrofonu kapat ve bir saat sessize al")}
+              className="flex h-5 shrink-0 items-center gap-1 rounded-full border px-2 text-[10px] font-semibold transition-transform active:scale-95"
+              style={{ background: tintBg(EXT, 20), borderColor: tintBg(EXT, 46), color: tintText(EXT) }}
+            >
+              <Video size={10} strokeWidth={2.5} />
+              {tt("Katıl")}
+            </button>
+          ) : (
+            <Link2 size={10} strokeWidth={2.4} className="shrink-0" style={{ color: tintText(EXT) }} />
+          )}
         </div>
       ))}
       <AnimatePresence initial={false}>

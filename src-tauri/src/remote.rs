@@ -4,15 +4,19 @@
 //! QR kodu okuyarak ortak gizli anahtarı alır; sonraki her istek bu anahtarla imzalanır:
 //!   x-nook-ts:  unix milisaniye
 //!   x-nook-sig: hex(HMAC-SHA256(anahtar, "{ts}\n{METHOD}\n{yol}\n" + gövde))
+//!   x-nook-sig-head: hex(HMAC-SHA256(anahtar, "head\n{ts}\n{METHOD}\n{yol}\n{gövde uzunluğu}"))
+//! Başlık imzası gövde okunmadan doğrulanır: anahtarı bilmeyen gövde gönderemez. Eski telefon sürümleri
+//! göndermez; bir kez başlık imzalı istek gelince (telefon güncellendi) bu eşleşmede artık şart olur.
 //! İki dakikadan eski ya da daha önce görülmüş imzalar reddedilir. Yalnızca yerel ağ (10/8, 172.16/12,
 //! 192.168/16) ve Tailscale (100.64/10) adreslerinden gelen bağlantılar kabul edilir.
-//! Ayar dosyası: %LOCALAPPDATA%\Nook\remote.json ({ enabled, secret })
+//! Ayar dosyası: %LOCALAPPDATA%\Nook\remote.json ({ enabled, secretProtected, control, headSig });
+//! anahtar Windows'un DPAPI'siyle bu kullanıcıya şifreli saklanır (eski düz metin anahtar açılışta şifrelenir)
 
 use std::collections::VecDeque;
-use std::io::Read;
+use std::io::Write;
 use std::net::IpAddr;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -34,20 +38,34 @@ const MAX_FILE: usize = 200 * 1024 * 1024;
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Config {
     enabled: bool,
-    /// base64url, 32 bayt
+    /// base64url, 32 bayt. Dosyada yalnızca DPAPI kullanılamazsa düz metin durur (eski sürümlerde hep öyleydi)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     secret: String,
+    /// DPAPI ile şifrelenmiş anahtar (base64)
+    #[serde(default, rename = "secretProtected", skip_serializing_if = "String::is_empty")]
+    protected: String,
     /// Telefondan uzaktan kontrol (ekranı görme, fare ve klavye); ayrıca açılır
     #[serde(default)]
     control: bool,
+    /// Telefon başlık imzası gönderiyor (güncel sürüm): imzasız başlıklı istek artık kabul edilmez
+    #[serde(default, rename = "headSig")]
+    head_sig: bool,
 }
 
 static CONFIG: Mutex<Option<Config>> = Mutex::new(None);
 static SERVER: Mutex<Option<Arc<Server>>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Köprünün kaçıncı açılışı: kapatılıp hemen yeniden açılınca eski dinleyici yenisini "kapandı" saymasın
+static GENERATION: AtomicUsize = AtomicUsize::new(0);
 /// Şu an işlenen istek sayısı ve sınırı; büyük dosya yüklemesi aynı anda yalnızca bir tane
 static INFLIGHT: AtomicUsize = AtomicUsize::new(0);
 const MAX_INFLIGHT: usize = 12;
+/// Uzun-yoklamalar (bildirim yanıtları) ayrı sayılır: bekleyen yoklamalar diğer istekleri tıkamasın
+static POLLS: AtomicUsize = AtomicUsize::new(0);
+const MAX_POLLS: usize = 4;
 static UPLOADING: AtomicBool = AtomicBool::new(false);
+/// Bağlantıda bu kadar süre hiç veri gelmezse okuma kesilir (başlık da gövde de)
+const READ_TIMEOUT_MS: u32 = 30_000;
 static APP: Mutex<Option<AppHandle>> = Mutex::new(None);
 /// PC'deki Nook'un rengi, adı, görünümü ve seçili Argus profili (ön yüz her değişince gönderir)
 static PROFILE: Mutex<Value> = Mutex::new(Value::Null);
@@ -78,10 +96,27 @@ static SCREEN_OFF_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static LAST_LAN: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// Uzun aradan sonra telefonun ev ağından ilk görüldüğü an; Wi-Fi'ye bağlandım haberi gelince "eve geldi"
 static CAME_BACK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-/// PC'den telefona gönderilmeyi bekleyen bildirim yanıtları (RemoteInput: WhatsApp, Telegram, Mesajlar…)
+/// PC'den telefona gönderilmeyi bekleyen bildirim yanıtları (RemoteInput: WhatsApp, Telegram, Mesajlar…).
+/// Her birinin artan sırası (seq) var: telefon aldıklarını bir sonraki yoklamada ?after= ile onaylar, ancak
+/// o zaman silinir (yanıt yolda kaybolmasın)
 static REPLIES: (Mutex<Vec<Value>>, Condvar) = (Mutex::new(Vec::new()), Condvar::new());
+/// Son verilen sıra; PC yeniden açılınca saatten devam eder, telefonun eski onayı yenileri yutmasın
+static REPLY_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Telefon bu kadar sürede almadığı yanıt düşer, ada "gönderilemedi" der
+const REPLY_EXPIRE: Duration = Duration::from_secs(3 * 60);
 /// Telefon bu kadar süre ev ağından hiç bağlanmadıysa dışarıda sayılır
 const AWAY_AFTER: Duration = Duration::from_secs(20 * 60);
+/// PC'den telefona haberler (Claude onayı, pano, telefonu bul, müzik): telefon yoklarken ?push=claude,clip,…
+/// ile hangilerini istediğini söyler. Yalnızca son PUSH_FRESH içinde istenen tür kuyruğa girer (eski telefon
+/// hiç istemez: kuyruk dolup bildirim yanıtlarını itmesin)
+static PUSH_WANT: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+const PUSH_FRESH: Duration = Duration::from_secs(90);
+/// Telefonun almadığı haber bundan sonra düşer (geç gelen "telefonu bul" sonradan çalmasın)
+const PUSH_TTL_MS: i64 = 2 * 60_000;
+/// Telefonun pili: (yüzde, şarjda mı, ms) — yoklamada ?bat=&chg= ile gelir
+static PHONE_BATTERY: Mutex<Option<(u8, bool, i64)>> = Mutex::new(None);
+/// Telefon müziği istiyorken çalışan izleyici
+static MEDIA_WATCH: AtomicBool = AtomicBool::new(false);
 
 fn config_path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Nook").join("remote.json"))
@@ -102,8 +137,19 @@ fn load() -> Config {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    // Eski sürümün düz metin anahtarı: eşleşme bozulmadan şifreli olarak yeniden yazılır
+    let plain = !cfg.secret.is_empty();
+    if !cfg.protected.is_empty() {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        // Çözülemezse (başka kullanıcı / bilgisayar) yeni anahtar: telefon kodu yeniden okutur
+        cfg.secret = b64.decode(&cfg.protected).ok().and_then(|b| dpapi::unprotect(&b)).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+        cfg.protected.clear();
+    }
     if cfg.secret.is_empty() {
         cfg.secret = new_secret();
+        cfg.head_sig = false;
+        save_locked(&cfg);
+    } else if plain {
         save_locked(&cfg);
     }
     *guard = Some(cfg.clone());
@@ -115,8 +161,71 @@ fn save_locked(cfg: &Config) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Ok(s) = serde_json::to_string_pretty(cfg) {
+    let mut out = cfg.clone();
+    if let Some(enc) = dpapi::protect(cfg.secret.as_bytes()) {
+        out.protected = base64::engine::general_purpose::STANDARD.encode(enc);
+        out.secret.clear();
+    }
+    if let Ok(s) = serde_json::to_string_pretty(&out) {
         let _ = std::fs::write(p, s);
+    }
+}
+
+/// Anahtarı Windows'un DPAPI'siyle bu kullanıcıya şifreler (başka kullanıcı ya da bilgisayar çözemez)
+#[cfg(windows)]
+mod dpapi {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Blob {
+        cb: u32,
+        pb: *mut u8,
+    }
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(data: *const Blob, desc: *const u16, entropy: *const Blob, reserved: *const c_void, prompt: *const c_void, flags: u32, out: *mut Blob) -> i32;
+        fn CryptUnprotectData(data: *const Blob, desc: *mut *mut u16, entropy: *const Blob, reserved: *const c_void, prompt: *const c_void, flags: u32, out: *mut Blob) -> i32;
+    }
+
+    const UI_FORBIDDEN: u32 = 1;
+    const ENTROPY: &[u8] = b"Nook Mobil kopru anahtari";
+
+    fn run(input: &[u8], protect: bool) -> Option<Vec<u8>> {
+        let data = Blob { cb: input.len() as u32, pb: input.as_ptr() as *mut u8 };
+        let entropy = Blob { cb: ENTROPY.len() as u32, pb: ENTROPY.as_ptr() as *mut u8 };
+        let mut out = Blob { cb: 0, pb: std::ptr::null_mut() };
+        let ok = unsafe {
+            if protect {
+                CryptProtectData(&data, std::ptr::null(), &entropy, std::ptr::null(), std::ptr::null(), UI_FORBIDDEN, &mut out)
+            } else {
+                CryptUnprotectData(&data, std::ptr::null_mut(), &entropy, std::ptr::null(), std::ptr::null(), UI_FORBIDDEN, &mut out)
+            }
+        };
+        if ok == 0 || out.pb.is_null() {
+            return None;
+        }
+        let v = unsafe { std::slice::from_raw_parts(out.pb, out.cb as usize).to_vec() };
+        unsafe { windows_sys::Win32::Foundation::LocalFree(out.pb.cast()) };
+        Some(v)
+    }
+
+    pub fn protect(b: &[u8]) -> Option<Vec<u8>> {
+        run(b, true)
+    }
+
+    pub fn unprotect(b: &[u8]) -> Option<Vec<u8>> {
+        run(b, false)
+    }
+}
+
+#[cfg(not(windows))]
+mod dpapi {
+    pub fn protect(_b: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    pub fn unprotect(_b: &[u8]) -> Option<Vec<u8>> {
+        None
     }
 }
 
@@ -141,7 +250,8 @@ fn start() {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let server = match Server::http(("0.0.0.0", PORT)) {
+    let gen = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let server = match listen() {
         Ok(s) => Arc::new(s),
         Err(e) => {
             crate::log::write("error", &format!("telefon köprüsü başlatılamadı: {e}"));
@@ -155,27 +265,47 @@ fn start() {
         .name("nook-remote".into())
         .spawn(move || {
             for req in server.incoming_requests() {
-                // Aynı anda en fazla MAX_INFLIGHT istek (imzasız istek yağmuru belleği şişirmesin)
-                if INFLIGHT.fetch_add(1, Ordering::SeqCst) >= MAX_INFLIGHT {
-                    INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+                // Aynı anda en fazla MAX_INFLIGHT istek (imzasız istek yağmuru belleği şişirmesin); uzun-yoklamalar ayrı
+                let counter = if req.url().starts_with("/v1/notify/replies") { (&POLLS, MAX_POLLS) } else { (&INFLIGHT, MAX_INFLIGHT) };
+                let (count, max) = counter;
+                if count.fetch_add(1, Ordering::SeqCst) >= max {
+                    count.fetch_sub(1, Ordering::SeqCst);
                     let _ = req.respond(err(503, "meşgul"));
                     continue;
                 }
                 // Ekran görüntüsü gibi yavaş işler diğer istekleri bekletmesin
                 let spawned = thread::Builder::new().name("nook-remote-req".into()).spawn(move || {
                     handle(req);
-                    INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+                    count.fetch_sub(1, Ordering::SeqCst);
                 });
                 if spawned.is_err() {
-                    INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+                    count.fetch_sub(1, Ordering::SeqCst);
                 }
             }
-            RUNNING.store(false, Ordering::SeqCst);
+            // Bu arada köprü kapatılıp yeniden açıldıysa yeni dinleyici çalışıyor: ona dokunma
+            if GENERATION.load(Ordering::SeqCst) == gen {
+                RUNNING.store(false, Ordering::SeqCst);
+            }
         })
         .expect("remote thread başlatılamadı");
 }
 
+/// 0.0.0.0:PORT; bağlantılarda okuma süresi sınırlı (yeni bağlantılar dinleyicinin ayarını devralır):
+/// başlığı ya da gövdeyi çok yavaş gönderen bağlantı iş parçacığını süresiz tutmasın
+fn listen() -> Result<Server, Box<dyn std::error::Error + Send + Sync>> {
+    let listener = std::net::TcpListener::bind(("0.0.0.0", PORT))?;
+    #[cfg(windows)]
+    unsafe {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{setsockopt, SOL_SOCKET, SO_RCVTIMEO};
+        let ms = READ_TIMEOUT_MS;
+        setsockopt(listener.as_raw_socket() as usize, SOL_SOCKET, SO_RCVTIMEO, (&ms as *const u32).cast(), 4);
+    }
+    Server::from_listener(listener, None)
+}
+
 fn stop() {
+    GENERATION.fetch_add(1, Ordering::SeqCst);
     if let Some(s) = SERVER.lock().unwrap().take() {
         s.unblock();
     }
@@ -230,7 +360,7 @@ fn header(req: &Request, name: &'static str) -> Option<String> {
 fn cors(mut res: Response<std::io::Cursor<Vec<u8>>>) -> Response<std::io::Cursor<Vec<u8>>> {
     for (k, v) in [
         ("Access-Control-Allow-Origin", "*"),
-        ("Access-Control-Allow-Headers", "content-type, x-nook-ts, x-nook-sig"),
+        ("Access-Control-Allow-Headers", "content-type, x-nook-ts, x-nook-sig, x-nook-sig-head"),
         ("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS"),
         ("Access-Control-Expose-Headers", "x-nook-hash, x-nook-cursor, x-nook-locked"),
         ("Cache-Control", "no-store"),
@@ -258,33 +388,41 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// hex(HMAC-SHA256(anahtar, "{ts}\n{METHOD}\n{yol}\n" + gövde)) — telefondaki mobile/src/lib/pc.ts ile aynı
-fn signature(secret: &str, ts: i64, method: &str, url: &str, body: &[u8]) -> Result<String, &'static str> {
+/// Anahtarla hazırlanmış HMAC (imza gövde okundukça parça parça hesaplanır)
+fn key_mac(secret: &str) -> Result<Hmac<Sha256>, &'static str> {
     let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(secret).map_err(|_| "anahtar bozuk")?;
-    let mut mac = Hmac::<Sha256>::new_from_slice(&key).map_err(|_| "anahtar bozuk")?;
+    Hmac::<Sha256>::new_from_slice(&key).map_err(|_| "anahtar bozuk")
+}
+
+/// hex(HMAC-SHA256(anahtar, "{ts}\n{METHOD}\n{yol}\n" + gövde)) — telefondaki mobile/src/lib/pc.ts ile aynı
+#[cfg(test)]
+fn signature(secret: &str, ts: i64, method: &str, url: &str, body: &[u8]) -> Result<String, &'static str> {
+    let mut mac = key_mac(secret)?;
     mac.update(format!("{ts}\n{method}\n{url}\n").as_bytes());
     mac.update(body);
     Ok(hex(&mac.finalize().into_bytes()))
 }
 
-fn verify(req: &Request, body: &[u8]) -> Result<(), &'static str> {
-    let ts: i64 = header(req, "x-nook-ts").and_then(|s| s.parse().ok()).ok_or("imza yok")?;
-    let sig = header(req, "x-nook-sig").ok_or("imza yok")?.to_ascii_lowercase();
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// Gövdeyle birlikte hesaplanmış imza sabit sürede karşılaştırılır; aynı imza ikinci kez kabul edilmez
+fn verify(sig: &str, mac: Hmac<Sha256>) -> Result<(), &'static str> {
+    // Saat farkı gövde okunmadan önce precheck'te denetlendi: yavaş ağda uzun süren yükleme burada reddedilmesin
+    mac.verify_slice(&unhex(sig).ok_or("imza geçersiz")?).map_err(|_| "imza geçersiz")?;
     let now = now_ms();
-    if (now - ts).abs() > MAX_SKEW_MS {
-        return Err("saat farkı çok büyük");
-    }
-    if signature(&load().secret, ts, req.method().as_str(), req.url(), body)? != sig {
-        return Err("imza geçersiz");
-    }
     let mut seen = SEEN.lock().unwrap();
     while seen.front().is_some_and(|(t, _)| now - t > MAX_SKEW_MS * 2) {
         seen.pop_front();
     }
-    if seen.iter().any(|(_, s)| *s == sig) {
+    if seen.iter().any(|(_, s)| s == sig) {
         return Err("tekrarlanan istek");
     }
-    seen.push_back((now, sig));
+    seen.push_back((now, sig.to_owned()));
     Ok(())
 }
 
@@ -298,35 +436,51 @@ fn handle(mut req: Request) {
         let _ = req.respond(cors(Response::from_data(Vec::new()).with_status_code(204)));
         return;
     }
-    // İmzasız tek uç: telefon "bu adreste Nook var mı?" diye bakar
+    // İmzasız tek uç: telefon "bu adreste Nook var mı?" diye bakar (head: başlık imzasını anlıyor)
     if req.url() == "/v1/hello" {
-        let _ = req.respond(json_res(200, json!({ "nook": true, "version": env!("CARGO_PKG_VERSION") })));
-        return;
-    }
-    // Gövde okunmadan önce: imza başlıkları yerinde ve zaman damgası taze mi, boyut sınırın içinde mi
-    if let Err(e) = precheck(&req) {
-        crate::log::write("warn", &format!("telefon isteği reddedildi ({e}): {} {}", req.method(), req.url().split('?').next().unwrap_or("")));
-        let _ = req.respond(err(401, e));
+        let _ = req.respond(json_res(200, json!({ "nook": true, "version": env!("CARGO_PKG_VERSION"), "head": true })));
         return;
     }
     let upload = req.url().starts_with("/v1/file");
     let limit = if upload { MAX_FILE } else { MAX_BODY };
-    if req.body_length().is_some_and(|n| n > limit) {
-        let _ = req.respond(err(413, "istek çok büyük"));
-        return;
-    }
+    // Gövde okunmadan önce: imza başlıkları yerinde, zaman damgası taze, başlık imzası (varsa) doğru mu
+    let pre = match precheck(&req, limit) {
+        Ok(p) => p,
+        Err((code, e)) => {
+            crate::log::write("warn", &format!("telefon isteği reddedildi ({e}): {} {}", req.method(), req.url().split('?').next().unwrap_or("")));
+            let _ = req.respond(err(code, e));
+            return;
+        }
+    };
     if upload && UPLOADING.swap(true, Ordering::SeqCst) {
         let _ = req.respond(err(503, "başka bir dosya gönderiliyor, biraz sonra yeniden dene"));
         return;
     }
+    let mut mac = pre.mac;
     let mut body = Vec::new();
-    let read = req.as_reader().take(limit as u64 + 1).read_to_end(&mut body);
-    let result = if read.is_err() || body.len() > limit {
-        Err((413, "istek çok büyük"))
+    // Dosya belleğe alınmaz: imzası doğrulanana kadar geçici dosyada bekler
+    let mut tmp: Option<(PathBuf, std::fs::File)> = None;
+    let read = if upload {
+        let path = std::env::temp_dir().join(format!("nook-telefon-{}-{}.part", std::process::id(), now_ms()));
+        match std::fs::File::create(&path) {
+            Ok(f) => {
+                let file = tmp.insert((path, f));
+                read_body(&mut req, limit, pre.len, &mut mac, |c| file.1.write_all(c))
+            }
+            Err(_) => Err((500, "geçici dosya açılamadı")),
+        }
     } else {
-        verify(&req, &body).map_err(|e| (401, e))
+        read_body(&mut req, limit, pre.len, &mut mac, |c| {
+            body.extend_from_slice(c);
+            Ok(())
+        })
     };
+    let result = read.and_then(|_| verify(&pre.sig, mac).map_err(|e| (401, e)));
     if let Err((code, e)) = result {
+        if let Some((path, f)) = tmp {
+            drop(f);
+            let _ = std::fs::remove_file(path);
+        }
         if upload {
             UPLOADING.store(false, Ordering::SeqCst);
         }
@@ -334,34 +488,143 @@ fn handle(mut req: Request) {
         let _ = req.respond(err(code, e));
         return;
     }
-    if upload {
-        // Dosya diske yazılırken gövde bellekte; yazma bitince sıradaki gelebilir
-        finish(req, peer, body);
+    if let Some((path, f)) = tmp {
+        drop(f);
+        // Dosya yerine taşınınca sıradaki gelebilir
+        finish_upload(req, peer, &path);
+        let _ = std::fs::remove_file(&path);
         UPLOADING.store(false, Ordering::SeqCst);
         return;
     }
     finish(req, peer, body)
 }
 
-/// İmza başlıkları gövde okunmadan bakılabilecek kadarıyla doğru mu
-fn precheck(req: &Request) -> Result<(), &'static str> {
-    let ts: i64 = header(req, "x-nook-ts").and_then(|s| s.parse().ok()).ok_or("imza yok")?;
-    let sig = header(req, "x-nook-sig").ok_or("imza yok")?;
-    if sig.len() != 64 || !sig.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("imza geçersiz");
-    }
-    if (now_ms() - ts).abs() > MAX_SKEW_MS {
-        return Err("saat farkı çok büyük");
-    }
-    Ok(())
+/// Gövde okunmadan önce denetlenen imza bilgisi
+struct Pre {
+    sig: String,
+    /// Gövde imzası için hazırlanmış HMAC ("{ts}\n{METHOD}\n{yol}\n" eklenmiş)
+    mac: Hmac<Sha256>,
+    /// Başlık imzasında bildirilen gövde uzunluğu (eski telefonda yok)
+    len: Option<usize>,
 }
 
-/// İmzası doğrulanmış isteği yanıtla
-fn finish(req: Request, peer: Option<IpAddr>, body: Vec<u8>) {
+/// İlk başlık imzalı istekte "telefon güncel" kaydı bir kez yazılsın
+static HEAD_SIG_LOCK: Mutex<()> = Mutex::new(());
+
+/// İmza başlıkları gövde okunmadan bakılabilecek kadarıyla doğru mu; başlık imzası varsa tam doğrulanır
+fn precheck(req: &Request, limit: usize) -> Result<Pre, (u16, &'static str)> {
+    let ts: i64 = header(req, "x-nook-ts").and_then(|s| s.parse().ok()).ok_or((401, "imza yok"))?;
+    let sig = header(req, "x-nook-sig").ok_or((401, "imza yok"))?.to_ascii_lowercase();
+    if sig.len() != 64 || !sig.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err((401, "imza geçersiz"));
+    }
+    if (now_ms() - ts).abs() > MAX_SKEW_MS {
+        return Err((401, "saat farkı çok büyük"));
+    }
+    if SEEN.lock().unwrap().iter().any(|(_, s)| *s == sig) {
+        return Err((401, "tekrarlanan istek"));
+    }
+    let cfg = load();
+    let (method, url) = (req.method().as_str(), req.url());
+    let len = match header(req, "x-nook-sig-head") {
+        Some(head) => {
+            let declared = req.body_length().unwrap_or(0);
+            let mut mac = key_mac(&cfg.secret).map_err(|e| (401, e))?;
+            mac.update(format!("head\n{ts}\n{method}\n{url}\n{declared}").as_bytes());
+            mac.verify_slice(&unhex(&head).ok_or((401, "imza geçersiz"))?).map_err(|_| (401, "imza geçersiz"))?;
+            // Telefon güncellendi: bu eşleşmede bundan sonra başlık imzası şart
+            if !cfg.head_sig {
+                let _guard = HEAD_SIG_LOCK.lock().unwrap();
+                let mut c = load();
+                if !c.head_sig {
+                    c.head_sig = true;
+                    store(c);
+                }
+            }
+            Some(declared)
+        }
+        None if cfg.head_sig => return Err((401, "başlık imzası yok")),
+        None => None,
+    };
+    if req.body_length().is_some_and(|n| n > limit) {
+        return Err((413, "istek çok büyük"));
+    }
+    let mut mac = key_mac(&cfg.secret).map_err(|e| (401, e))?;
+    mac.update(format!("{ts}\n{method}\n{url}\n").as_bytes());
+    Ok(Pre { sig, mac, len })
+}
+
+/// Gövdeyi parça parça okur (imza okundukça hesaplanır). Hiç veri gelmeyen bağlantıyı soketin okuma süresi,
+/// damla damla gelen gövdeyi toplam süre keser; bildirilen uzunluktan farklı gövde reddedilir.
+fn read_body(req: &mut Request, limit: usize, declared: Option<usize>, mac: &mut Hmac<Sha256>, mut sink: impl FnMut(&[u8]) -> std::io::Result<()>) -> Result<usize, (u16, &'static str)> {
+    let cap = declared.map_or(limit, |d| d.min(limit));
+    let expect = declared.or(req.body_length()).unwrap_or(0).min(limit);
+    // En yavaş 256 KB/sn: 8 MB ~1 dk, 200 MB ~14 dk
+    let deadline = std::time::Instant::now() + Duration::from_secs(30 + (expect / (256 * 1024)) as u64);
+    let reader = req.as_reader();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0usize;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err((408, "istek yarıda kaldı")),
+        };
+        total += n;
+        if total > cap {
+            return Err((413, "istek çok büyük"));
+        }
+        mac.update(&buf[..n]);
+        sink(&buf[..n]).map_err(|_| (500, "dosya yazılamadı"))?;
+        if std::time::Instant::now() > deadline {
+            return Err((408, "istek çok yavaş geldi"));
+        }
+    }
+    if declared.is_some_and(|d| d != total) {
+        return Err((400, "istek eksik geldi"));
+    }
+    Ok(total)
+}
+
+fn seen_peer(peer: Option<IpAddr>) {
     if peer.is_some_and(home_peer) {
         phone_seen_home();
     }
     touch_client(peer.map(|p| p.to_string()));
+}
+
+/// İmzası doğrulanmış dosya: ?name=…&to=shots (ekran görüntüleri klasörü); yoksa İndirilenler › Nook Mobil
+fn finish_upload(req: Request, peer: Option<IpAddr>, tmp: &Path) {
+    seen_peer(peer);
+    let url = req.url().to_owned();
+    let query = url.split_once('?').map_or("", |(_, q)| q);
+    let Some(app) = APP.lock().unwrap().clone() else {
+        let _ = req.respond(err(503, "Nook hazır değil"));
+        return;
+    };
+    let name = query_param(query, "name").map(url_decode).unwrap_or_default();
+    let shots = query_param(query, "to") == Some("shots");
+    let res = match save_file(&app, &name, shots, tmp) {
+        Ok(path) => {
+            if shots {
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                crate::system::emit_event(&app, "phone", "Telefondan dosya geldi", file);
+            } else {
+                // Paylaş › Nook ile gelen dosya rafa da düşer (oradan sürüklenip bırakılır)
+                use tauri::Emitter;
+                let _ = app.emit_to(crate::shortcut::target(&app).as_str(), "nook://shelf-phone", vec![path.to_string_lossy().into_owned()]);
+            }
+            json_res(200, json!({ "ok": true, "path": path.to_string_lossy() }))
+        }
+        Err(e) => err(500, &e),
+    };
+    let _ = req.respond(res);
+}
+
+/// İmzası doğrulanmış isteği yanıtla
+fn finish(req: Request, peer: Option<IpAddr>, body: Vec<u8>) {
+    seen_peer(peer);
     let url = req.url().to_owned();
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
     // Raftaki dosya telefona: büyük olabilir, belleğe alınmadan akışla
@@ -377,6 +640,23 @@ fn finish(req: Request, peer: Option<IpAddr>, body: Vec<u8>) {
             }
             None => req.respond(err(404, "dosya rafta yok")),
         };
+        return;
+    }
+    // Raftaki görselin küçük resmi (Gezgin'in küçük resmi, en çok ~256 px JPEG): telefon önbelleğe alır
+    if *req.method() == Method::Get && path == "/v1/shelf/thumb" {
+        let id = query_param(query, "id").unwrap_or("").to_owned();
+        let res = match shelf_path(&id) {
+            Some(p) => match thumb::jpeg(&p, 256) {
+                Some(jpg) => {
+                    let mut r = Response::from_data(jpg);
+                    r.add_header(Header::from_bytes("Content-Type", "image/jpeg").unwrap());
+                    cors(r)
+                }
+                None => err(422, "küçük resim çıkarılamadı"),
+            },
+            None => err(404, "dosya rafta yok"),
+        };
+        let _ = req.respond(res);
         return;
     }
     let res = route(req.method(), path, query, &body);
@@ -490,6 +770,25 @@ fn route(method: &Method, path: &str, query: &str, body: &[u8]) -> Response<std:
             }
             json_res(200, json!({ "ok": true }))
         }
+        // Mikrofon: GET → { muted }, POST { muted?: bool } (yoksa tersine çevirir). Kapatmak serbest; telefondan
+        // açmak uzaktan kontrol iznine bağlı
+        (Method::Get, "/v1/mic") => json_res(200, json!({ "muted": crate::quick::mic_muted_now() })),
+        (Method::Post, "/v1/mic") => {
+            let muted = body_json(body)["muted"].as_bool().unwrap_or_else(|| !crate::quick::mic_muted_now().unwrap_or(false));
+            if !muted && !load().control {
+                return err(403, "Mikrofonu telefondan açmak için PC'de Nook › Ayarlar › Telefon'dan \"Telefondan uzaktan kontrol\"ü aç");
+            }
+            match crate::shield::quick_mic(muted) {
+                Ok(()) => {
+                    crate::log::write("info", &format!("telefon: mikrofon {}", if muted { "kapatıldı" } else { "açıldı" }));
+                    if let Some(app) = APP.lock().unwrap().as_ref() {
+                        crate::system::emit_event(app, "phone", if muted { "Telefondan mikrofon kapatıldı" } else { "Telefondan mikrofon açıldı" }, "Nook Mobil");
+                    }
+                    json_res(200, json!({ "ok": true, "muted": muted }))
+                }
+                Err(e) => err(500, &e),
+            }
+        }
         (Method::Post, "/v1/power") => {
             let action = serde_json::from_slice::<Value>(body).ok().and_then(|v| v["action"].as_str().map(str::to_owned)).unwrap_or_default();
             // Kapatma, yeniden başlatma ve uyku uzaktan kontrol iznine bağlı (kilitleme ve ekranı kapatma değil)
@@ -600,7 +899,15 @@ fn route(method: &Method, path: &str, query: &str, body: &[u8]) -> Response<std:
             }
         }
         // Claude Code: oturumlar, bekleyen onaylar, plan kullanımı (PC'deki adanın aynası)
-        (Method::Get, "/v1/claude") => json_res(200, MIRROR.lock().unwrap()["claude"].clone()),
+        (Method::Get, "/v1/claude") => {
+            let m = MIRROR.lock().unwrap();
+            let mut c = m["claude"].clone();
+            // Telefon bildirimlerini toparlarken: PC'de "Claude onayları telefona da gelsin" kapalıysa göstermez
+            if c.is_object() {
+                c["phonePush"] = Value::Bool(m["push"]["claude"].as_bool().unwrap_or(true));
+            }
+            json_res(200, c)
+        }
         // Onay isteğine telefondan cevap: { askId, decision: allow | always | deny | {"answers":…} }
         (Method::Post, "/v1/claude/decide") => {
             let b = body_json(body);
@@ -610,11 +917,19 @@ fn route(method: &Method, path: &str, query: &str, body: &[u8]) -> Response<std:
                 v @ Value::Object(_) => v.to_string(),
                 _ => return err(400, "geçersiz cevap"),
             };
+            // "Her zaman" kalıcı izin kuralı ekler: uzaktan kontrol iznine bağlı (izin ver / reddet her zaman serbest)
+            if decision == "always" && !load().control {
+                return err(403, "\"Her zaman\" izni için PC'de Nook › Ayarlar › Telefon'dan \"Telefondan uzaktan kontrol\"ü aç");
+            }
             crate::claude::claude_decide(id, decision);
             json_res(200, json!({ "ok": true }))
         }
         // Telefondan Claude'a istek: { session, text } → oturumun terminaline yazılır, Enter'a basılır
         (Method::Post, "/v1/claude/send") => {
+            // Terminale komut yazmak bilgisayarı kullanmak demek: uzaktan kontrol iznine bağlı
+            if !load().control {
+                return err(403, "Claude'a telefondan yazmak için PC'de Nook › Ayarlar › Telefon'dan \"Telefondan uzaktan kontrol\"ü aç");
+            }
             let b = body_json(body);
             let Some(session) = b["session"].as_str() else { return err(400, "oturum yok") };
             let text = b["text"].as_str().unwrap_or_default();
@@ -726,7 +1041,13 @@ fn route(method: &Method, path: &str, query: &str, body: &[u8]) -> Response<std:
         (Method::Post, "/v1/phone-event") => {
             let b = body_json(body);
             match b["event"].as_str().unwrap_or("") {
-                e @ ("charging" | "unplugged") => phone_event(e),
+                e @ ("charging" | "unplugged") => {
+                    // Yeni telefon pili de gönderir
+                    if let Some(p) = b["battery"].as_u64().filter(|p| *p <= 100) {
+                        *PHONE_BATTERY.lock().unwrap() = Some((p as u8, e == "charging", now_ms()));
+                    }
+                    phone_event(e)
+                }
                 // Telefon Wi-Fi'ye bağlandı ve son on dakikada uzun aradan sonra ev ağından görüldü
                 "wifi" => {
                     if CAME_BACK.lock().unwrap().take().is_some_and(|t| t.elapsed() < Duration::from_secs(600)) {
@@ -749,6 +1070,11 @@ fn route(method: &Method, path: &str, query: &str, body: &[u8]) -> Response<std:
             let id = b["id"].as_str().unwrap_or("").to_owned();
             if !matches!(op, "run" | "auto" | "run-auto") || id.is_empty() {
                 return err(400, "bilinmeyen kısayol işlemi");
+            }
+            // Tuşlar ve otomasyonlar PC'de her şeyi yapabilir: çalıştırmak ve otomasyonu açmak uzaktan kontrol iznine
+            // bağlı (kapatmak her zaman serbest)
+            if (op != "auto" || b["on"].as_bool() == Some(true)) && !load().control {
+                return err(403, "Kısayolları telefondan çalıştırmak için PC'de Nook › Ayarlar › Telefon'dan \"Telefondan uzaktan kontrol\"ü aç");
             }
             // Ayna ön yüz işleyene kadar eski kalmasın
             if op == "auto" {
@@ -816,34 +1142,50 @@ fn route(method: &Method, path: &str, query: &str, body: &[u8]) -> Response<std:
             json_res(200, json!({ "ok": true }))
         }
         // PC'den yazılan bildirim yanıtlarını (WhatsApp, Telegram…) telefona uzun-yoklamayla ilet
+        // ?after=N: telefon N'ye kadarkileri aldı (silinir), sonrakiler gönderilir. Eski telefon (after yok):
+        // gönderilenler hemen silinir
         (Method::Get, "/v1/notify/replies") => {
+            let after = query_param(query, "after").and_then(|v| v.parse::<u64>().ok());
+            // Yeni telefon: istediği haberler ve pili (eski telefon göndermez)
+            if let Some(kinds) = query_param(query, "push") {
+                push_subscribe(kinds);
+            }
+            if let Some(b) = query_param(query, "bat").and_then(|v| v.parse::<u8>().ok()).filter(|b| *b <= 100) {
+                *PHONE_BATTERY.lock().unwrap() = Some((b, query_param(query, "chg") == Some("1"), now_ms()));
+            }
+            let seq = |v: &Value| v["seq"].as_u64().unwrap_or(0);
             let (lock, cvar) = &REPLIES;
             let mut guard = lock.lock().unwrap();
+            if let Some(a) = after {
+                guard.retain(|v| seq(v) > a);
+            }
+            let now = now_ms();
+            guard.retain(|v| v["push"].is_null() || now - v["at"].as_i64().unwrap_or(now) < PUSH_TTL_MS);
             if guard.is_empty() {
                 let (g, _) = cvar.wait_timeout(guard, Duration::from_secs(20)).unwrap();
                 guard = g;
             }
-            let list: Vec<Value> = guard.drain(..).collect();
+            let list: Vec<Value> = match after {
+                // Teslim edildi (onayı gelmese de süre dolunca "ulaşılamadı" denmesin)
+                Some(a) => guard
+                    .iter_mut()
+                    .filter(|v| seq(v) > a)
+                    .map(|v| {
+                        v["sent"] = Value::Bool(true);
+                        v.clone()
+                    })
+                    .collect(),
+                None => guard.drain(..).collect(),
+            };
             json_res(200, json!({ "replies": list }))
         }
-        // Telefondan dosya: ?name=…&to=shots (ekran görüntüleri klasörü); yoksa İndirilenler › Nook Mobil
-        (Method::Post, "/v1/file") => {
-            let Some(app) = APP.lock().unwrap().clone() else { return err(503, "Nook hazır değil") };
-            let name = query_param(query, "name").map(url_decode).unwrap_or_default();
-            match save_file(&app, &name, query_param(query, "to") == Some("shots"), body) {
-                Ok(path) => {
-                    if query_param(query, "to") == Some("shots") {
-                        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        crate::system::emit_event(&app, "phone", "Telefondan dosya geldi", file);
-                    } else {
-                        // Paylaş › Nook ile gelen dosya rafa da düşer (oradan sürüklenip bırakılır)
-                        use tauri::Emitter;
-                        let _ = app.emit_to(crate::shortcut::target(&app).as_str(), "nook://shelf-phone", vec![path.to_string_lossy().into_owned()]);
-                    }
-                    json_res(200, json!({ "ok": true, "path": path.to_string_lossy() }))
-                }
-                Err(e) => err(500, &e),
-            }
+        // Telefon yanıtı gönderebildi mi: { replyKey, ok, error? } → adaya (gönderilemediyse hata gösterebilsin)
+        (Method::Post, "/v1/notify/reply-result") => {
+            let b = body_json(body);
+            let Some(key) = b["replyKey"].as_str().filter(|k| !k.is_empty()) else { return err(400, "anahtar yok") };
+            let ok = b["ok"].as_bool().unwrap_or(false);
+            reply_result(key, ok, b["error"].as_str().unwrap_or("Telefon yanıtı gönderemedi"));
+            json_res(200, json!({ "ok": true }))
         }
         (_, p) if p.starts_with("/v1/argus/") => argus(method, p, query, body),
         _ => err(404, "bilinmeyen istek"),
@@ -870,10 +1212,10 @@ fn url_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Telefondan gelen dosyayı kaydeder; ad temizlenir, aynı adda dosya varsa "(2)" eklenir
-fn save_file(app: &AppHandle, name: &str, shots: bool, bytes: &[u8]) -> Result<PathBuf, String> {
+/// Telefondan gelen dosyayı (geçici dosyadan) yerine taşır; ad temizlenir, aynı adda dosya varsa "(2)" eklenir
+fn save_file(app: &AppHandle, name: &str, shots: bool, tmp: &Path) -> Result<PathBuf, String> {
     use tauri::Manager;
-    if bytes.is_empty() {
+    if std::fs::metadata(tmp).map_or(0, |m| m.len()) == 0 {
         return Err("dosya boş".into());
     }
     let dir = if shots {
@@ -895,7 +1237,10 @@ fn save_file(app: &AppHandle, name: &str, shots: bool, bytes: &[u8]) -> Result<P
         path = dir.join(format!("{stem} ({n}){ext}"));
         n += 1;
     }
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    // Geçici klasör başka diskteyse taşınamaz: kopyalanır (geçici dosyayı çağıran siler)
+    if std::fs::rename(tmp, &path).is_err() {
+        std::fs::copy(tmp, &path).map_err(|e| e.to_string())?;
+    }
     crate::log::write("info", &format!("telefondan dosya: {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
     Ok(path)
 }
@@ -1006,6 +1351,8 @@ fn claude_summary() -> Value {
 }
 
 fn status() -> Value {
+    // Telefon bakıyor: ölçümler bir süre tam hızda tazelensin
+    crate::system::touch();
     json!({
         "name": host_name(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -1023,6 +1370,10 @@ fn status() -> Value {
         "control": load().control,
         // Ana ekrandaki Claude çipi: kaç onay bekliyor, kaç oturum çalışıyor
         "claude": claude_summary(),
+        // Ana ekrandaki su kartı: PC'deki bugünkü sayı ve hedef
+        "water": MIRROR.lock().unwrap()["water"].clone(),
+        // Argus kurulu mu (yoksa telefon Argus kutucuğunu gizler)
+        "argus": crate::argus::argus_dir().is_some(),
         // Soldan sağa; ekran görüntüsünde ?m= bu sırayla
         // Zamanlı kapatma ve kalkan (telefonun PC ekranında)
         "powerTimer": crate::powertimer::get(),
@@ -1209,7 +1560,126 @@ fn apply_note(cmd: &Value) {
 /// Ön yüz pano geçmişini ve not sekmelerini gönderir: { clips, pads, padId }
 #[tauri::command]
 pub fn remote_mirror(data: Value) {
-    *MIRROR.lock().unwrap() = data;
+    let ids = |v: &Value| -> Vec<u64> { v["claude"]["asks"].as_array().map(|a| a.iter().filter_map(|x| x["askId"].as_u64()).collect()).unwrap_or_default() };
+    let asks = data["claude"]["asks"].as_array().cloned().unwrap_or_default();
+    let now = ids(&data);
+    // PC'de "Claude onayları telefona da gelsin" (eski ön yüz göndermez: açık sayılır)
+    let on = data["push"]["claude"].as_bool().unwrap_or(true);
+    let before = {
+        let mut m = MIRROR.lock().unwrap();
+        let before = ids(&m);
+        *m = data;
+        before
+    };
+    // Yeni onay isteği telefona bildirim olarak; adada (ya da başka yerden) cevaplanan telefondan da kalkar
+    for a in asks.iter().filter(|a| a["askId"].as_u64().is_some_and(|id| !before.contains(&id))) {
+        if on {
+            push("claude", json!({ "id": a["askId"], "tool": a["tool"], "title": a["title"], "detail": a["detail"], "project": a["project"], "question": !a["questions"].is_null() }));
+        }
+    }
+    for id in before.iter().filter(|id| !now.contains(id)) {
+        push("claude-gone", json!({ "id": id }));
+    }
+}
+
+/// Telefonun istediği haberler (yoklamadaki ?push=); listede olmayanlar artık istenmiyor
+fn push_subscribe(kinds: &str) {
+    let now = std::time::Instant::now();
+    *PUSH_WANT.lock().unwrap() = kinds.split(',').filter(|k| !k.is_empty()).map(|k| (k.to_owned(), now)).collect();
+    if push_wanted("media") {
+        watch_media();
+    }
+}
+
+/// Telefon bu haberi istiyor ve son yoklaması taze (claude-gone gibi alt türler ana türe bakar)
+fn push_wanted(kind: &str) -> bool {
+    let base = kind.split('-').next().unwrap_or(kind);
+    RUNNING.load(Ordering::SeqCst) && PUSH_WANT.lock().unwrap().iter().any(|(k, t)| k == base && t.elapsed() < PUSH_FRESH)
+}
+
+/// Telefona haber: aynı türün (ve aynı kimliğin) alınmamış eskisi yenisiyle değişir. İstenmiyorsa false
+fn push(kind: &str, mut item: Value) -> bool {
+    if !push_wanted(kind) {
+        return false;
+    }
+    item["push"] = Value::String(kind.to_owned());
+    item["at"] = json!(now_ms());
+    {
+        // "claude-gone" gelince aynı isteğin henüz alınmamış "claude"u da gereksiz
+        let base = |k: &str| k.split('-').next().unwrap_or(k).to_owned();
+        let mut guard = REPLIES.0.lock().unwrap();
+        guard.retain(|v| !(v["push"].as_str().is_some_and(|k| base(k) == base(kind)) && v["id"] == item["id"]));
+    }
+    push_reply(item);
+    true
+}
+
+/// Telefon müziği istedikçe: parça, oynatma ya da kapak değişince telefona (kilit ekranındaki kumanda)
+fn watch_media() {
+    if MEDIA_WATCH.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    thread::spawn(|| {
+        let mut last: Option<String> = None;
+        while push_wanted("media") {
+            let m = crate::media::now_playing();
+            let sig = m.as_ref().map(|m| format!("{}|{}|{}|{}|{}", m["trackKey"], m["playing"], m["hasArt"], m["title"], m["artist"])).unwrap_or_default();
+            if last.as_deref() != Some(sig.as_str()) {
+                last = Some(sig);
+                push("media", json!({ "media": m }));
+            }
+            thread::sleep(Duration::from_millis(1500));
+        }
+        MEDIA_WATCH.store(false, Ordering::SeqCst);
+    });
+}
+
+#[derive(Serialize)]
+pub struct PhoneLink {
+    /// Telefonun şu an alabildiği haberler: claude, clip, find, media
+    can: Vec<String>,
+    /// { percent, charging, at }; yarım saattir haber yoksa null
+    battery: Option<Value>,
+}
+
+/// Ada için: telefon şu an neleri alabiliyor, pili kaç
+#[tauri::command]
+pub fn remote_phone() -> PhoneLink {
+    let can = if RUNNING.load(Ordering::SeqCst) {
+        PUSH_WANT.lock().unwrap().iter().filter(|(_, t)| t.elapsed() < PUSH_FRESH).map(|(k, _)| k.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    let battery = PHONE_BATTERY
+        .lock()
+        .unwrap()
+        .filter(|(_, _, at)| now_ms() - at < 30 * 60_000)
+        .map(|(p, c, at)| json!({ "percent": p, "charging": c, "at": at }));
+    PhoneLink { can, battery }
+}
+
+/// Panodaki metni telefona: telefonda "PC'den kopyalandı" bildirimi, "Kopyala" ile telefonun panosuna
+#[tauri::command]
+pub fn remote_push_clip(text: String) -> Result<(), String> {
+    let text: String = text.chars().take(50_000).collect();
+    if text.trim().is_empty() {
+        return Err("Metin boş".into());
+    }
+    if !push("clip", json!({ "text": text })) {
+        return Err("Telefona ulaşılamıyor".into());
+    }
+    crate::log::write("info", "pano telefona gönderildi");
+    Ok(())
+}
+
+/// Telefonumu bul: telefon sessizde de en yüksek sesle çalar, "Buldum" deyince susar
+#[tauri::command]
+pub fn remote_find_phone() -> Result<(), String> {
+    if !push("find", json!({})) {
+        return Err("Telefona ulaşılamıyor".into());
+    }
+    crate::log::write("info", "telefonu bul");
+    Ok(())
 }
 
 #[tauri::command]
@@ -1232,15 +1702,46 @@ pub fn queue_reply(reply_key: String, text: String) -> Result<(), String> {
     if reply_key.is_empty() || text.is_empty() {
         return Err("Yanıt boş".into());
     }
+    let seq = push_reply(json!({ "replyKey": reply_key, "text": text, "at": now_ms() }));
+    crate::log::write("info", &format!("telefon bildirim yanıtı kuyruğa eklendi: {reply_key}"));
+    // Telefon zamanında almadıysa (kapalı, internetsiz) yanıt düşer, ada gönderilemediğini öğrenir
+    thread::spawn(move || {
+        thread::sleep(REPLY_EXPIRE);
+        let mut guard = REPLIES.0.lock().unwrap();
+        let Some(i) = guard.iter().position(|v| v["seq"].as_u64() == Some(seq)) else { return };
+        let sent = guard.remove(i)["sent"].as_bool().unwrap_or(false);
+        drop(guard);
+        if !sent && reply_key != "test_ping" {
+            reply_result(&reply_key, false, "Telefona ulaşılamadı, yanıt gönderilemedi");
+        }
+    });
+    Ok(())
+}
+
+/// Kuyruğa sırasıyla ekler (en çok 30), bekleyen yoklamayı uyandırır
+fn push_reply(mut item: Value) -> u64 {
     let (lock, cvar) = &REPLIES;
     let mut guard = lock.lock().unwrap();
-    guard.push(json!({ "replyKey": reply_key, "text": text, "at": now_ms() }));
+    let seq = (now_ms() as u64).max(REPLY_SEQ.load(Ordering::SeqCst) + 1);
+    REPLY_SEQ.store(seq, Ordering::SeqCst);
+    item["seq"] = json!(seq);
+    guard.push(item);
     if guard.len() > 30 {
         guard.remove(0);
     }
     cvar.notify_all();
-    crate::log::write("info", &format!("telefon bildirim yanıtı kuyruğa eklendi: {reply_key}"));
-    Ok(())
+    seq
+}
+
+/// Telefondaki yanıtın sonucu adaya: { replyKey, ok, error }
+fn reply_result(key: &str, ok: bool, error: &str) {
+    if !ok {
+        crate::log::write("warn", &format!("telefon bildirim yanıtı gönderilemedi: {key} ({error})"));
+    }
+    if let Some(app) = APP.lock().unwrap().as_ref() {
+        use tauri::Emitter;
+        let _ = app.emit("nook://phone-reply-result", json!({ "replyKey": key, "ok": ok, "error": (!ok).then_some(error) }));
+    }
 }
 
 #[tauri::command]
@@ -1257,9 +1758,7 @@ pub fn phone_call_action(key: String, action: String) -> Result<(), String> {
     if action != "decline" && action != "mute" {
         return Err("bilinmeyen eylem".into());
     }
-    let (lock, cvar) = &REPLIES;
-    lock.lock().unwrap().push(json!({ "call": action, "key": key, "at": now_ms() }));
-    cvar.notify_all();
+    push_reply(json!({ "call": action, "key": key, "at": now_ms() }));
     crate::log::write("info", &format!("telefon araması: {action}"));
     Ok(())
 }
@@ -1269,6 +1768,8 @@ pub fn phone_call_action(key: String, action: String) -> Result<(), String> {
 pub fn remote_reset() -> Info {
     let mut cfg = load();
     cfg.secret = new_secret();
+    // Yeni eşleşen telefon eski sürüm de olabilir
+    cfg.head_sig = false;
     store(cfg);
     SEEN.lock().unwrap().clear();
     crate::log::write("info", "telefon eşleşmesi sıfırlandı");
@@ -1335,6 +1836,58 @@ pub(crate) mod power {
     }
     pub fn sleep() -> Result<(), String> {
         Err("yalnızca Windows".into())
+    }
+}
+
+// ---------------------------------------------------------------- Raf küçük resmi
+
+/// Gezgin'in küçük resmi (Windows'un küçük resim önbelleğinden; dosyanın tamamı okunmaz) → JPEG
+#[cfg(windows)]
+mod thumb {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    use windows::Win32::UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY};
+
+    pub fn jpeg(path: &str, size: u32) -> Option<Vec<u8>> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+            let factory: IShellItemImageFactory = item.cast().ok()?;
+            let bmp = factory.GetImage(SIZE { cx: size as i32, cy: size as i32 }, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+            let mut meta = BITMAP::default();
+            GetObjectW(bmp.into(), std::mem::size_of::<BITMAP>() as i32, Some((&mut meta as *mut BITMAP).cast()));
+            let (w, h) = (meta.bmWidth, meta.bmHeight.abs());
+            let mut info = BITMAPINFO::default();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            };
+            let mut px = vec![0u8; (w.max(0) * h * 4) as usize];
+            let dc = CreateCompatibleDC(None);
+            let lines = GetDIBits(dc, bmp, 0, h as u32, Some(px.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+            let _ = DeleteDC(dc);
+            let _ = DeleteObject(bmp.into());
+            if w <= 0 || h <= 0 || w > u16::MAX as i32 || h > u16::MAX as i32 || lines != h {
+                return None;
+            }
+            // BGRA (önceden çarpılmış alfa: siyah zemine konmuş gibi) → RGB
+            let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+            crate::imaging::encode_jpeg(w as u16, h as u16, &rgb, 78)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod thumb {
+    pub fn jpeg(_path: &str, _size: u32) -> Option<Vec<u8>> {
+        None
     }
 }
 
@@ -1514,7 +2067,7 @@ mod tests {
 
     #[test]
     fn pair_url_has_hosts_port_key() {
-        let cfg = super::Config { enabled: true, secret: "k".repeat(43), control: false };
+        let cfg = super::Config { enabled: true, secret: "k".repeat(43), ..Default::default() };
         let url = super::pair_url(&cfg, &["100.64.1.2".into(), "192.168.1.5".into()], Some("AA:BB:CC:DD:EE:FF"));
         assert!(url.starts_with("nook://pair?v=1&n="));
         assert!(url.contains("&h=100.64.1.2,192.168.1.5&p=47391&k="));

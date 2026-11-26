@@ -78,10 +78,14 @@ export const EVENTS = {
   shortcutFailed: "nook://shortcut-failed",
   /** Nook Mobil: telefon eve geldi / şarja takıldı / çıkarıldı */
   phoneEvent: "nook://phone-event",
+  /** Nook Mobil: adadan yazılan bildirim cevabı telefonda gönderildi mi */
+  phoneReplyResult: "nook://phone-reply-result",
   /** WhatsApp Web köprüsü durum ve mesaj güncellemesi */
   whatsapp: "nook://whatsapp",
   /** Parçacık seçici kısayoluna basıldı */
   snippets: "nook://snippets",
+  /** Ekrandan yazı kopyala bitti: okunan metin (boş = yazı bulunamadı) */
+  ocr: "nook://ocr",
   /** Telefon köprüsü açıldı / kapandı (boolean) */
   remoteEnabled: "nook://remote-enabled",
 } as const;
@@ -179,6 +183,8 @@ const WA_DEMO: WaState = {
 
 export const replyNotification = (replyKey: string, text: string) =>
   inTauri ? invoke<void>("reply_notification", { replyKey, text }) : Promise.resolve();
+/** Sistem paneli açık: Rust istatistikleri saniyede bir (kimse bakmıyorken 10 sn'de bir) yollar */
+export const statsWatch = (on: boolean) => (inTauri ? invoke<void>("stats_watch", { on }).catch(() => {}) : Promise.resolve());
 export const waState = () => (inTauri ? invoke<WaState>("wa_state") : Promise.resolve(WA_DEMO));
 export const waConnect = (show: boolean) =>
   inTauri ? invoke<WaState>("wa_connect", { show }) : Promise.resolve({ ...WA_DEMO, windowVisible: show });
@@ -270,6 +276,29 @@ export const claudeConnect = () => (inTauri ? invoke<string | null>("claude_conn
 export const claudeDisconnect = () => (inTauri ? invoke<string | null>("claude_disconnect") : Promise.resolve(null));
 export const claudeDecide = (id: number, decision: string) => (inTauri ? invoke<void>("claude_decide", { id, decision }) : Promise.resolve());
 export const onlineState = () => (inTauri ? invoke<boolean>("online_state") : Promise.resolve(navigator.onLine));
+/** 1.1.1.1'e kısa ping (ms); yanıt yoksa null */
+export const netPing = () => (inTauri ? invoke<number | null>("net_ping") : Promise.resolve<number | null>(18));
+/** Pilin tasarım ve tam dolu kapasitesi (mWh); pil yoksa null */
+export interface BatteryHealth {
+  design: number;
+  full: number;
+  cycles: number;
+}
+export const batteryHealth = () => (inTauri ? invoke<BatteryHealth | null>("battery_health") : Promise.resolve<BatteryHealth | null>({ design: 52_000, full: 45_760, cycles: 214 }));
+/** Pencere düzeni: bir uygulama penceresinin yeri (ekranın çalışma alanına göre, fiziksel px) */
+export interface WinEntry {
+  exe: string;
+  title: string;
+  monitor: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  max: boolean;
+}
+export const layoutCapture = () => (inTauri ? invoke<WinEntry[]>("layout_capture") : Promise.resolve<WinEntry[]>([]));
+export const layoutRestore = (entries: WinEntry[]) =>
+  inTauri ? invoke<{ moved: number; missing: string[] }>("layout_restore", { entries }) : Promise.resolve({ moved: entries.length, missing: [] as string[] });
 
 export interface StatsPayload {
   cpu: number;
@@ -495,6 +524,8 @@ export interface NativeSettings {
   humShortcut: string;
   /** Parçacık seçici: adada parçacıklar listelenir, seçilen önceki pencereye yapıştırılır (boş = kapalı) */
   snippetShortcut: string;
+  /** Ekrandan yazı kopyala: seçilen alandaki yazı panoya (boş = kapalı) */
+  ocrShortcut: string;
   /** Otomatik Hum: arkada dinler, bulduklarını kaydeder */
   humAuto: boolean;
   /** Günlük kayıtları kaç gün saklansın */
@@ -631,6 +662,19 @@ export const remoteSet = (enabled: boolean) => invoke<RemoteInfo>("remote_set", 
 export const remoteEnabled = () => (inTauri ? invoke<boolean>("remote_enabled") : Promise.resolve(false));
 export const remoteControlSet = (on: boolean) => invoke<RemoteInfo>("remote_control_set", { on });
 export const remoteReset = () => invoke<RemoteInfo>("remote_reset");
+/** Telefon şu an neleri alabiliyor (claude, clip, find, media) ve pili; eski telefonda `can` boş, pil null */
+export interface PhoneLink {
+  can: string[];
+  battery: { percent: number; charging: boolean; at: number } | null;
+}
+export const remotePhone = () =>
+  inTauri
+    ? invoke<PhoneLink>("remote_phone")
+    : Promise.resolve<PhoneLink>(import.meta.env.DEV ? { can: ["claude", "clip", "find"], battery: { percent: 72, charging: false, at: Date.now() } } : { can: [], battery: null });
+/** Panodaki metin telefona: telefonda "Kopyala" düğmeli bildirim */
+export const remotePushClip = (text: string) => (inTauri ? invoke<void>("remote_push_clip", { text }) : Promise.resolve());
+/** Telefonumu bul: telefon sessizde de yüksek sesle çalar */
+export const remoteFindPhone = () => (inTauri ? invoke<void>("remote_find_phone") : Promise.resolve());
 /** Telefona gösterilecek Nook (renk, ad, görünüm) ve kullanılacak Argus profili */
 export const remoteProfile = (profile: { color: string; name: string; look: unknown; argusProfile: string }) =>
   inTauri ? invoke<void>("remote_profile", { profile }) : noop();

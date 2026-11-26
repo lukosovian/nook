@@ -3,6 +3,8 @@
  * (bkz. src-tauri/src/remote.rs):
  *   x-nook-ts:  unix milisaniye
  *   x-nook-sig: hex(HMAC-SHA256(anahtar, "{ts}\n{METHOD}\n{yol}\n" + gövde))
+ *   x-nook-sig-head: hex(HMAC-SHA256(anahtar, "head\n{ts}\n{METHOD}\n{yol}\n{gövde uzunluğu}"))
+ * Başlık imzası yalnızca PC anlıyorsa gönderilir (/v1/hello → head; eski PC tarayıcının ön isteğinde bu başlığı reddeder).
  * PC'nin birden çok adresi olabilir (Tailscale + ev ağı): son çalışan önce denenir; o yanıt vermezse
  * bütün adresler aynı anda yoklanır (imzasız /v1/hello) ve ilk yanıt veren kullanılır.
  */
@@ -21,6 +23,8 @@ export interface Pairing {
   wan?: string;
   /** En son yanıt veren adres */
   lastHost?: string;
+  /** PC başlık imzasını anlıyor (yeni PC sürümü) */
+  head?: boolean;
 }
 
 export interface Stats {
@@ -54,6 +58,8 @@ export interface Status {
   screenOff?: boolean;
   /** PC'de Claude Code varsa: bekleyen onay ve çalışan oturum sayısı (eski PC sürümlerinde yok) */
   claude?: { asks: number; working: number; sessions: number } | null;
+  /** PC'de Argus kurulu mu (eski PC sürümlerinde yok) */
+  argus?: boolean;
   /** Uzaktan kontrol PC'de açılmış mı (eski PC sürümlerinde yok) */
   control?: boolean;
   /** Zamanlı kapatma kuruluysa ne zaman ve ne yapacağı (eski PC sürümlerinde yok) */
@@ -61,7 +67,7 @@ export interface Status {
   /** Gizlilik kalkanı şu an açık mı (eski PC sürümlerinde yok) */
   shield?: boolean;
   /** Su takibi durumu */
-  water?: { due: boolean; nextAt: number | null; last: number; count?: number; goal?: number } | null;
+  water?: { due: boolean; nextAt: number | null; last: number; count?: number; goal?: number; /** Hatırlatma aralığı (dk); 0: PC'de su hatırlatması kapalı */ every?: number } | null;
   /** Sağlıklı alışkanlıklar listesi */
   habits?: { id: string; title: string; desc: string; icon: string; color: string; intervalMin: number; targetDaily: number; enabled: boolean; lastDoneAt: number }[];
 }
@@ -140,6 +146,13 @@ async function sign(secret: string, ts: string, method: string, path: string, bo
   return Array.from(sig, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Gövdeden önce doğrulanan başlık imzası: yol ve gövdenin uzunluğu */
+async function signHead(secret: string, ts: string, method: string, path: string, len: number) {
+  const msg = new TextEncoder().encode(`head\n${ts}\n${method}\n${path}\n${len}`);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", await hmacKey(secret), msg));
+  return Array.from(sig, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export const CLOCK_MSG =
   "Bilgisayarın ya da telefonun saati yanlış. İkisinde de saati otomatik ayarla (bilgisayarda Ayarlar › Saat ve dil › Saati otomatik ayarla), sonra yeniden dene. Kodu yeniden okutmana gerek yok.";
 
@@ -148,6 +161,8 @@ export class PcError extends Error {
     message: string,
     /** offline: hiçbir adres yanıt vermedi; auth: eşleşme geçersiz; clock: PC ile telefonun saati çok farklı */
     readonly kind: "offline" | "auth" | "clock" | "server",
+    /** PC'nin döndürdüğü HTTP kodu (yanıt geldiyse) */
+    readonly status?: number,
   ) {
     super(message);
   }
@@ -156,12 +171,13 @@ export class PcError extends Error {
 async function attempt(p: Pairing, host: string, method: string, path: string, body: Uint8Array, timeoutMs: number, type: string) {
   const ts = String(Date.now());
   const sig = await sign(p.key, ts, method, path, body);
+  const head: Record<string, string> = p.head ? { "x-nook-sig-head": await signHead(p.key, ts, method, path, body.length) } : {};
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     return await fetch(`http://${host}:${p.port}${path}`, {
       method,
-      headers: { "x-nook-ts": ts, "x-nook-sig": sig, ...(body.length ? { "content-type": type } : {}) },
+      headers: { "x-nook-ts": ts, "x-nook-sig": sig, ...head, ...(body.length ? { "content-type": type } : {}) },
       body: body.length ? (body as Uint8Array<ArrayBuffer>) : undefined,
       signal: ctl.signal,
     });
@@ -178,7 +194,14 @@ async function hello(p: Pairing, host: string) {
   const timer = setTimeout(() => ctl.abort(), HELLO_MS);
   try {
     const r = await fetch(`http://${host}:${p.port}/v1/hello`, { signal: ctl.signal });
-    return r.ok;
+    if (!r.ok) return false;
+    // PC başlık imzasını anlıyor mu (PC güncellenince / eskiye dönünce değişebilir)
+    const head = await r.json().then((j: { head?: boolean }) => !!j.head).catch(() => false);
+    if (head !== !!p.head) {
+      p.head = head;
+      savePairing(p);
+    }
+    return true;
   } catch {
     return false;
   } finally {
@@ -243,11 +266,17 @@ export async function request(p: Pairing, method: "GET" | "POST", path: string, 
       // Saat farkında eşleşme sağlam: kodu yeniden okutmak işe yaramaz, saati düzeltmek gerekir
       const why = await res.json().then((j: { error?: string }) => j.error ?? "").catch(() => "");
       if (why.includes("saat")) throw new PcError(CLOCK_MSG, "clock");
+      // PC başlık imzası istiyor ama telefon henüz bilmiyordu: bir kez de imzalı dene
+      if (why.includes("başlık") && !p.head) {
+        p.head = true;
+        savePairing(p);
+        continue;
+      }
       throw new PcError("Eşleşme geçersiz: PC'de kodu yeniden okut.", "auth");
     }
     if (!res.ok) {
       const msg = await res.json().then((j: { error?: string }) => j.error).catch(() => null);
-      throw new PcError(msg ?? `PC hata verdi (${res.status})`, "server");
+      throw new PcError(msg ?? `PC hata verdi (${res.status})`, "server", res.status);
     }
     return res;
   }
@@ -311,6 +340,7 @@ const DEMO_STATUS: Status = {
   control: true,
   powerTimer: null,
   shield: false,
+  water: { due: false, nextAt: null, last: 0, count: 5, goal: 8, every: 60 },
 };
 
 export const getStatus = (p: Pairing) =>
@@ -655,11 +685,71 @@ export const getShelf = (p: Pairing) =>
         .then((r) => r.json().then((j: { items: ShelfItem[] | null }) => j.items ?? []))
         .then((c) => (cache("shelf", c), c));
 
-/** Raftaki görselin küçük resmi (dosyanın kendisi) */
-export const shelfImage = (p: Pairing, id: string) =>
-  request(p, "GET", `/v1/shelf/file?id=${encodeURIComponent(id)}`, undefined, 15000)
-    .then((r) => r.blob())
-    .then((b) => URL.createObjectURL(b));
+const THUMBS = "nook.thumbs";
+const MAX_THUMBS = 60;
+
+/** Küçük resim önbelleği (data URL; en yeni MAX_THUMBS tane): her açılışta yeniden indirilmesin */
+let thumbs: Map<string, string> | null = null;
+function thumbCache(): Map<string, string> {
+  if (!thumbs) {
+    try {
+      thumbs = new Map(Object.entries(JSON.parse(localStorage.getItem(THUMBS) ?? "{}") as Record<string, string>));
+    } catch {
+      thumbs = new Map();
+    }
+  }
+  return thumbs;
+}
+
+const thumbKey = (i: ShelfItem) => `${i.id}:${i.size}:${i.addedAt}`;
+
+/** Önbellekteki küçük resim (PC kapalıyken de) */
+export const cachedShelfThumb = (i: ShelfItem) => thumbCache().get(thumbKey(i)) ?? null;
+
+function blobDataUrl(b: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(b);
+  });
+}
+
+/** Görseli telefonda küçültür (küçük resim ucu olmayan eski PC için) */
+async function shrink(b: Blob, size = 256): Promise<Blob> {
+  const img = await createImageBitmap(b);
+  const k = Math.min(1, size / Math.max(img.width, img.height));
+  const c = new OffscreenCanvas(Math.max(1, Math.round(img.width * k)), Math.max(1, Math.round(img.height * k)));
+  c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
+  img.close();
+  return c.convertToBlob({ type: "image/jpeg", quality: 0.78 });
+}
+
+/** Raftaki görselin küçük resmi: önbellekte yoksa PC'den (~256 px); dosya değişince (boyut, eklenme) yeniden */
+export async function shelfThumb(p: Pairing, i: ShelfItem): Promise<string> {
+  const key = thumbKey(i);
+  const hit = thumbCache().get(key);
+  if (hit) return hit;
+  let blob: Blob;
+  try {
+    blob = await request(p, "GET", `/v1/shelf/thumb?id=${encodeURIComponent(i.id)}`, undefined, 15000).then((r) => r.blob());
+  } catch (e) {
+    // Eski PC: dosyanın kendisi indirilip telefonda küçültülür (çok büyükse hiç indirilmez)
+    if (!(e instanceof PcError && e.message === "bilinmeyen istek") || i.size > 8 * 1024 * 1024) throw e;
+    blob = await shrink(await request(p, "GET", `/v1/shelf/file?id=${encodeURIComponent(i.id)}`, undefined, 15000).then((r) => r.blob()));
+  }
+  const url = await blobDataUrl(blob);
+  const cache = thumbCache();
+  cache.set(key, url);
+  // En eskiler atılır (Map ekleme sırasını korur)
+  for (const k of [...cache.keys()].slice(0, Math.max(0, cache.size - MAX_THUMBS))) cache.delete(k);
+  try {
+    localStorage.setItem(THUMBS, JSON.stringify(Object.fromEntries(cache)));
+  } catch {
+    /* yer yoksa önbelleksiz */
+  }
+  return url;
+}
 
 export const removeShelf = (p: Pairing, id: string) => request(p, "POST", "/v1/shelf", { op: "remove", id }).then(() => undefined);
 

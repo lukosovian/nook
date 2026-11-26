@@ -7,6 +7,7 @@
 //!  - Ses çıkışı (isteğe bağlı): seçili çıkışlar arasında sırayla geçer
 //!  - Hum (Ctrl+Alt+M): bilgisayarda çalan şarkıyı bul
 //!  - Parçacık seçici (Ctrl+Alt+P): adada parçacıklar listelenir, seçilen önceki pencereye yapıştırılır
+//!  - Ekrandan yazı kopyala (Ctrl+Alt+T): ekranda seçilen alandaki yazı panoya
 //!  - Kısayol tuşları (isteğe bağlı): basılınca ön yüz o tuşu çalıştırır ("nook://deck-key")
 
 use std::sync::{Arc, Mutex};
@@ -41,6 +42,7 @@ enum Role {
     Live,
     Hum,
     Snippets,
+    Ocr,
     /// Kısayol tuşu (kimliği)
     Deck(String),
 }
@@ -66,6 +68,7 @@ pub fn register(app: &AppHandle, settings: &Settings) -> Result<(), String> {
         (settings.live_shortcut.as_str(), Role::Live),
         (settings.hum_shortcut.as_str(), Role::Hum),
         (settings.snippet_shortcut.as_str(), Role::Snippets),
+        (settings.ocr_shortcut.as_str(), Role::Ocr),
     ];
     list.extend(settings.deck_hotkeys.iter().map(|h| (h.accel.as_str(), Role::Deck(h.id.clone()))));
     // "Oyunda kısayolları kapat": tam ekran oyun öndeyken kalkan dışındaki kısayollar bırakılır, tuşlar oyuna gider
@@ -199,6 +202,7 @@ fn bind(app: &AppHandle, accel: &str, role: Role) -> Result<(), String> {
                     let _ = app.emit_to(label.as_str(), "nook://snippets", ());
                 }
             }
+            (Role::Ocr, ShortcutState::Pressed) => crate::ocr::start(app),
             (Role::Deck(id), ShortcutState::Pressed) => {
                 let _ = app.emit_to(ISLAND, "nook://deck-key", id.clone());
             }
@@ -212,7 +216,7 @@ fn bind(app: &AppHandle, accel: &str, role: Role) -> Result<(), String> {
 /// İmlecin olduğu ekrandaki adanın etiketi; yoksa ana ada.
 pub(crate) fn target(app: &AppHandle) -> String {
     let shared = app.state::<Arc<Shared>>().inner().clone();
-    let monitors = app.available_monitors().unwrap_or_default();
+    let monitors = window::monitors(app);
     // Etiketleri önce kopyala: monitor_of aynı kilidi tekrar alır.
     let labels: Vec<String> = shared.windows.lock().unwrap().keys().filter(|l| l.starts_with(ISLAND)).cloned().collect();
     cursor_position(app)
