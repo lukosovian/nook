@@ -1,6 +1,6 @@
 [package]
 name = "nook-mobile"
-version = "0.3.15"
+version = "0.3.16"
 description = "Nook Mobil — telefondan PC'deki Nook"
 edition = "2021"
 

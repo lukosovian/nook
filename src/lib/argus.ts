@@ -384,7 +384,9 @@ export const EXTRA =
  * YouTube'daki kısa sahneler ilk/sıradaki bölüme yazılmaz.
  */
 function suggestFor(item: ArgusItem, text: string, title: string): ArgusSuggestion | null {
-  if (!item.series) return { itemId: item.id };
+  // Kullanıcı "İbrahim Selim ile Bu Gece - İki Aile Arasında | 8. Sezon 7. Bölüm"ü izledi, Aile Arasında
+  // filmi tekrar izlendi yazıldı: başlıkta sezon + bölüm yazan şey film değildir
+  if (!item.series) return !isSeries(item) && EP_PATTERNS.some((re) => re.test(text)) ? null : { itemId: item.id };
   if (EXTRA.test(text)) return null;
   const ep = parseEpisode(text, item.series.next?.season ?? item.series.latest?.season ?? 1);
   if (ep) return { itemId: item.id, season: ep.season, episode: ep.episode };
